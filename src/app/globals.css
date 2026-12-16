@@ -1,0 +1,233 @@
+@import url('https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,500;0,600;0,700;1,400;1,500&display=swap');
+@import "tailwindcss";
+
+@theme {
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --text-lg: 18px;
+  --text-lg--line-height: 28px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+  --text-3xl: 30px;
+  --text-3xl--line-height: 36px;
+  --text-4xl: 36px;
+  --text-4xl--line-height: 40px;
+  --text-5xl: 48px;
+  --text-5xl--line-height: 52px;
+  --font-serif: "Playfair Display", "Georgia", serif;
+}
+
+:root {
+  color-scheme: light;
+  --bg: #f8f3ec;
+  --surface: #fffdf9;
+  --text: #1d1a16;
+  --dim: #7a6f61;
+  --border: #e7dccb;
+  --accent: #1d1a16;
+  --on-accent: #f8f3ec;
+  --radius: 6px;
+  --space-surface: var(--surface);
+  --space-surface-alt: #f1e8da;
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+
+.font-display {
+  font-family: var(--font-serif);
+}
+
+/* Per-slide text entrance and slow photo zoom keyframes (legacy). */
+@keyframes lifey-rise {
+  from { opacity: 0; transform: translateY(16px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.hero-text-in {
+  animation: lifey-rise 700ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+
+@keyframes lifey-kenburns {
+  from { transform: scale(1); }
+  to { transform: scale(1.07); }
+}
+.hero-img-zoom {
+  animation: lifey-kenburns 6500ms ease-out both;
+}
+
+/* Entrance: sections and cards fade-rise once when they mount, staggered
+   by an inline animation-delay. The animation always completes on its own,
+   so content is never left hidden. */
+@keyframes lifey-reveal {
+  from { opacity: 0; transform: translateY(24px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.reveal {
+  animation: lifey-reveal 700ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+
+/* Page transition on navigation */
+@keyframes lifey-page {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.page-in {
+  animation: lifey-page 450ms ease both;
+}
+
+/* Header count badge pop when the count changes */
+@keyframes lifey-pop {
+  0% { transform: scale(0.4); }
+  60% { transform: scale(1.2); }
+  100% { transform: scale(1); }
+}
+.badge-pop {
+  animation: lifey-pop 320ms ease both;
+}
+
+/* Mobile menu drawer + backdrop */
+@keyframes lifey-drawer {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(0); }
+}
+.drawer-in {
+  animation: lifey-drawer 320ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+@keyframes lifey-fadein {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.fade-in {
+  animation: lifey-fadein 250ms ease both;
+}
+
+@keyframes lifey-toast {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.toast-in {
+  animation: lifey-toast 220ms ease both;
+}
+
+/* Mobile bottom nav: liquid-glass dock micro-interactions */
+@keyframes lifey-nav-in {
+  from { opacity: 0; transform: translateY(16px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.mobile-dock {
+  animation: lifey-nav-in 500ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+@keyframes lifey-nav-pop {
+  0% { transform: scale(1); }
+  40% { transform: scale(0.82); }
+  70% { transform: scale(1.12); }
+  100% { transform: scale(1); }
+}
+.nav-icon-pop {
+  animation: lifey-nav-pop 380ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+
+/* Sort dropdown: shutter panel unrolls downward from the field
+   (clip-path edge sweeps top to bottom), options stagger in behind it;
+   closing rolls it back up. */
+@keyframes lifey-shutter-down {
+  from { clip-path: inset(0 0 100% 0 round 6px); opacity: 0.35; transform: translateY(-5px); }
+  to { clip-path: inset(0 0 0% 0 round 6px); opacity: 1; transform: translateY(0); }
+}
+.sort-shutter-in {
+  transform-origin: top center;
+  animation: lifey-shutter-down 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes lifey-shutter-up {
+  from { clip-path: inset(0 0 0% 0 round 6px); opacity: 1; transform: translateY(0); }
+  to { clip-path: inset(0 0 100% 0 round 6px); opacity: 0.35; transform: translateY(-5px); }
+}
+.sort-shutter-out {
+  transform-origin: top center;
+  animation: lifey-shutter-up 190ms cubic-bezier(0.55, 0, 0.55, 0.2) both;
+  pointer-events: none;
+}
+@keyframes lifey-sort-option {
+  from { opacity: 0; transform: translateY(-7px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.sort-option-in {
+  animation: lifey-sort-option 300ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-text-in, .hero-img-zoom, .page-in, .badge-pop, .drawer-in, .fade-in, .toast-in, .reveal, .mobile-dock, .nav-icon-pop, .sort-shutter-in, .sort-shutter-out, .sort-option-in { animation: none; }
+}
+
+/* 6px radius everywhere — small, subtle rounding on all interactive and
+   framed elements. Tailwind rounded-full utilities (category circles,
+   avatar/badge pills) sit in the utilities layer and still win over base. */
+@layer base {
+  /* Page changes always open at the top: no scroll anchoring dragging
+     the view back to the previous page's position. */
+  html, body {
+    overflow-anchor: none;
+  }
+  /* Everything clickable shows the pointer cursor, everywhere. */
+  button:not(:disabled), [role="button"], a[href], label, summary, select,
+  input[type="checkbox"], input[type="radio"], input[type="submit"],
+  input[type="button"], input[type="file"], input[type="range"], [data-hero-card] {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: not-allowed;
+  }
+  button, [role="button"], select, summary, textarea,
+  input:not([type="checkbox"], [type="radio"]) {
+    border-radius: 6px;
+  }
+  input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2rem;
+  }
+  button, [role="button"], select, summary {
+    min-height: 2rem;
+  }
+  img {
+    border-radius: 6px;
+  }
+  aside, article, fieldset {
+    border-radius: 6px;
+  }
+}
+
+/* Safe-area-aware bottom offsets (mobile dock / toast clearance). */
+@utility bottom-safe-offset-3 {
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 0.75rem);
+}
+@utility bottom-safe-offset-6 {
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 1.5rem);
+}
+@utility bottom-safe-offset-24 {
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 6rem);
+}
+
+@layer base {
+  body {
+    background: var(--bg);
+    color: var(--text);
+  }
+}
+
+/* Hero slider (batabd.com measured motion): stacked absolute layers;
+   the incoming banner is revealed by a clip-path edge sweep while the
+   outgoing one drifts 12% and dims underneath, driven from App.tsx
+   via the Web Animations API (1150ms cubic-bezier(0.77, 0, 0.18, 1),
+   image settle 2050ms cubic-bezier(0.16, 1, 0.3, 1)). No track, no
+   scroll container. */
+[data-hero-layer] {
+  will-change: clip-path;
+}
+[data-hero-layer] img {
+  will-change: transform;
+}

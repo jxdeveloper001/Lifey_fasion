@@ -1,10 +1,10 @@
-import { App as LifeyApp } from "../components/LifeyApp";
+import { LifeyClient } from "./lifey-client";
 import { Providers } from "./providers";
 
 export default function Home() {
   return (
     <Providers>
-      <LifeyApp />
+      <LifeyClient />
     </Providers>
   );
 }

@@ -129,6 +129,15 @@
   70% { transform: scale(1.12); }
   100% { transform: scale(1); }
 }
+/* Liquid dock bubble: a tasteful squash as it glides to a new icon.
+   Only the bubble deforms — icons never distort. */
+@keyframes lifey-dock-bubble {
+  0% { transform: scale(1, 1); }
+  35% { transform: scale(1.08, 0.9); }
+  70% { transform: scale(0.97, 1.04); }
+  100% { transform: scale(1, 1); }
+}
+.dock-bubble { animation: lifey-dock-bubble 540ms cubic-bezier(0.22, 1, 0.36, 1); }
 .nav-icon-pop {
   animation: lifey-nav-pop 380ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
 }
@@ -162,7 +171,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .hero-text-in, .hero-img-zoom, .page-in, .badge-pop, .drawer-in, .fade-in, .toast-in, .reveal, .mobile-dock, .nav-icon-pop, .sort-shutter-in, .sort-shutter-out, .sort-option-in { animation: none; }
+  .hero-text-in, .hero-img-zoom, .page-in, .badge-pop, .drawer-in, .fade-in, .toast-in, .reveal, .mobile-dock, .nav-icon-pop, .dock-bubble, .sort-shutter-in, .sort-shutter-out, .sort-option-in { animation: none; }
 }
 
 /* 6px radius everywhere — small, subtle rounding on all interactive and
@@ -203,7 +212,7 @@
 
 /* Safe-area-aware bottom offsets (mobile dock / toast clearance). */
 @utility bottom-safe-offset-3 {
-  bottom: calc(env(safe-area-inset-bottom, 0px) + 0.75rem);
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 0.375rem); /* dock sits low, just above the safe area */
 }
 @utility bottom-safe-offset-6 {
   bottom: calc(env(safe-area-inset-bottom, 0px) + 1.5rem);
@@ -219,12 +228,12 @@
   }
 }
 
-/* Hero slider (batabd.com measured motion): stacked absolute layers;
-   the incoming banner is revealed by a clip-path edge sweep while the
-   outgoing one drifts 12% and dims underneath, driven from App.tsx
-   via the Web Animations API (1150ms cubic-bezier(0.77, 0, 0.18, 1),
-   image settle 2050ms cubic-bezier(0.16, 1, 0.3, 1)). No track, no
-   scroll container. */
+/* Hero slider: stacked absolute layers in the inset card; the
+   incoming banner is revealed by a clip-path edge sweep while the
+   outgoing one stays clear (no blur/dim) and drifts 12% underneath.
+   Driven from LifeyApp.tsx via the Web Animations API (manual ~520ms,
+   autoplay 1150ms, cubic-bezier(0.22, 1, 0.36, 1)) and direct style
+   writes while a drag is finger-tracked. No track, no scroll container. */
 [data-hero-layer] {
   will-change: clip-path;
 }

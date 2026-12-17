@@ -9,6 +9,7 @@ ShoppingBag, ShoppingCart, Snowflake, Sparkles, Star, Tag, Trash2, Truck, User, 
 } from "lucide-react";
 import { api, type CartLine, type Order, type Product } from "../lib/api";
 import { PHOTO_KEYS, cardPhoto, photo } from "../lib/images";
+import { AccountPage, TrackOrderPage } from "./Account";
 type Audience = "men" | "women" | "kids";
 type InfoPage = "about" | "shipping" | "returns" | "privacy" | "terms" | "contact" | "careers";
 
@@ -49,6 +50,26 @@ function guestId(): string {
   return id;
 }
 
+// URL for a route (deep-link query params, same scheme the app parses
+// on load). Checkout / success / info live at "/" — their exact state
+// travels in history.state, so the back button still restores them.
+function routeUrl(next: Route): string {
+  const params = new URLSearchParams();
+  if (next.name === "product") params.set("product", next.slug);
+  else if (next.name === "shop") {
+    params.set("page", "shop");
+    if (next.category) params.set("category", next.category);
+    if (next.audience) params.set("audience", next.audience);
+    if (next.query) params.set("q", next.query);
+  } else if (next.name !== "home" && next.name !== "cart" && next.name !== "success" && next.name !== "checkout" && next.name !== "info") {
+    params.set("page", next.name);
+  }
+  const qs = params.toString();
+  return qs ? `/?${qs}` : "/";
+}
+
+type LifeyHistory = { route: Route; cart: boolean };
+
 // ---------- store context ----------
 
 interface Store {
@@ -74,8 +95,15 @@ function useStore(): Store {
 export function App() {
   const queryClient = useQueryClient();
   const [route, setRoute] = useState<Route>({ name: "home" });
+  const [cartOpen, setCartOpen] = useState(false);
   const [guest, setGuest] = useState("");
   const [token, setToken] = useState<string | null>(null);
+  const routeRef = useRef<Route>({ name: "home" });
+  const cartOpenRef = useRef(false);
+  // True only when the open cart came from a pushed history entry, so
+  // closing it can step back through history (a ?page=cart deep link
+  // has no in-app entry behind it and just closes).
+  const cartFromHistoryRef = useRef(false);
   useEffect(() => {
     setGuest(guestId());
     setToken(localStorage.getItem("lifey_token"));
@@ -88,34 +116,91 @@ export function App() {
     const audienceParam = params.get("audience");
     const audience = audienceParam === "men" || audienceParam === "women" || audienceParam === "kids" ? audienceParam : undefined;
     const query = params.get("q") ?? undefined;
-    if (productSlug) setRoute({ name: "product", slug: productSlug });
-    else if (page === "shop" || category || audience || query) setRoute({ name: "shop", category, audience, query });
-    else if (page === "cart") setRoute({ name: "cart" });
-    else if (page === "wishlist") setRoute({ name: "wishlist" });
-    else if (page === "account") setRoute({ name: "account" });
-    else if (page === "track") setRoute({ name: "track" });
-    else if (page === "admin") setRoute({ name: "admin" });
-    else if (page === "login") setRoute({ name: "login" });
-    else if (page === "register") setRoute({ name: "register" });
+    let initial: Route = { name: "home" };
+    let initialCart = false;
+    if (productSlug) initial = { name: "product", slug: productSlug };
+    else if (page === "shop" || category || audience || query) initial = { name: "shop", category, audience, query };
+    else if (page === "cart") initialCart = true;
+    else if (page === "wishlist") initial = { name: "wishlist" };
+    else if (page === "account") initial = { name: "account" };
+    else if (page === "track") initial = { name: "track" };
+    else if (page === "admin") initial = { name: "admin" };
+    else if (page === "login") initial = { name: "login" };
+    else if (page === "register") initial = { name: "register" };
+    routeRef.current = initial;
+    cartOpenRef.current = initialCart;
+    setRoute(initial);
+    setCartOpen(initialCart);
+    // Seed this entry so the back button can always return here.
+    window.history.replaceState(
+      { lifey: { route: initial, cart: initialCart } satisfies LifeyHistory },
+      "",
+      window.location.pathname + window.location.search,
+    );
+  }, []);
+
+  // Back / forward: restore the exact route (and cart drawer) saved in
+  // the history entry — no reload, no lost page.
+  useEffect(() => {
+    const onPop = (e: PopStateEvent) => {
+      const saved = (e.state as { lifey?: LifeyHistory } | null)?.lifey;
+      const next: LifeyHistory = saved ?? { route: { name: "home" }, cart: false };
+      routeRef.current = next.route;
+      cartOpenRef.current = next.cart;
+      cartFromHistoryRef.current = next.cart;
+      setRoute(next.route);
+      setCartOpen(next.cart);
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
   }, []);
   const [user, setUser] = useState<{ name: string; email: string } | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
 
   const go = useCallback((next: Route) => {
-    setRoute(next);
-    const params = new URLSearchParams();
-    if (next.name === "product") params.set("product", next.slug);
-    else if (next.name === "shop") {
-      params.set("page", "shop");
-      if (next.category) params.set("category", next.category);
-      if (next.audience) params.set("audience", next.audience);
-      if (next.query) params.set("q", next.query);
-    } else if (next.name !== "home" && next.name !== "success" && next.name !== "checkout" && next.name !== "info") {
-      params.set("page", next.name);
+    // The cart never navigates: it slides in as a full-screen drawer
+    // from the right, over the current page. Going anywhere else
+    // (checkout, continue shopping) slides it back out. Every move
+    // pushes a real history entry, so the phone/browser back button
+    // steps back page by page (and closes the cart drawer first).
+    if (next.name === "cart") {
+      if (cartOpenRef.current) return;
+      cartOpenRef.current = true;
+      cartFromHistoryRef.current = true;
+      setCartOpen(true);
+      window.history.pushState(
+        { lifey: { route: routeRef.current, cart: true } satisfies LifeyHistory },
+        "",
+        window.location.pathname + window.location.search,
+      );
+      return;
     }
-    const qs = params.toString();
-    window.history.replaceState(null, "", qs ? `/?${qs}` : "/");
+    const wasCart = cartOpenRef.current;
+    cartOpenRef.current = false;
+    cartFromHistoryRef.current = false;
+    setCartOpen(false);
+    if (!wasCart && JSON.stringify(next) === JSON.stringify(routeRef.current)) {
+      setRoute(next); // same page: just scroll back to the top, no duplicate entry
+      return;
+    }
+    routeRef.current = next;
+    setRoute(next);
+    window.history.pushState(
+      { lifey: { route: next, cart: false } satisfies LifeyHistory },
+      "",
+      routeUrl(next),
+    );
+  }, []);
+
+  const closeCart = useCallback(() => {
+    const saved = (window.history.state as { lifey?: LifeyHistory } | null)?.lifey;
+    if (cartFromHistoryRef.current && saved?.cart) {
+      window.history.back(); // popstate closes the drawer; back stays in sync
+      return;
+    }
+    cartOpenRef.current = false;
+    setCartOpen(false);
   }, []);
 
   // Every page change opens at the very top. Scrolling inside go()
@@ -184,7 +269,7 @@ export function App() {
 
   return (
     <StoreCtx.Provider value={store}>
-      <div className="min-h-screen bg-[var(--bg)] pb-24 text-[var(--text)] md:pb-0">
+      <div className="min-h-screen bg-[var(--bg)] pb-24 text-[var(--text)] lg:pb-0">
         <Header />
         <main key={JSON.stringify(route)} className="page-in">
           {route.name === "home" && <HomePage />}
@@ -193,23 +278,95 @@ export function App() {
           {route.name === "cart" && <CartPage />}
           {route.name === "checkout" && <CheckoutPage />}
           {route.name === "wishlist" && <WishlistPage />}
-          {route.name === "account" && <AccountPage />}
+          {route.name === "account" && (<AccountPage user={store.user} token={store.token} guestId={store.guest} onShop={() => store.go({ name: "shop" })} onLogin={() => store.go({ name: "login" })} onLoggedOut={() => { store.setSession(null, null); store.go({ name: "home" }); }} onUserChange={(u) => store.setSession(store.token, u)} toast={store.toast} onWishlist={() => store.go({ name: "wishlist" })} onBag={() => store.go({ name: "cart" })} />)}
           {route.name === "login" && <AuthPage mode="login" />}
           {route.name === "register" && <AuthPage mode="register" />}
-          {route.name === "track" && <TrackPage />}
+          {route.name === "track" && <TrackOrderPage onShop={() => store.go({ name: "shop" })} />}
           {route.name === "info" && <InfoPageView page={route.page} />}
           {route.name === "admin" && <AdminPage />}
           {route.name === "success" && <SuccessPage number={route.number} total={route.total} />}
         </main>
         <Footer />
         <MobileBottomNav />
+        <CartDrawer open={cartOpen} onClose={closeCart} />
         {toastMsg && (
-          <div role="status" className="toast-in fixed bottom-safe-offset-24 left-1/2 z-[70] -translate-x-1/2 rounded-[6px] bg-[#1d1a16] px-5 py-3 text-sm whitespace-nowrap text-[#f8f3ec] shadow-xl md:bottom-safe-offset-6">
+          <div role="status" className="toast-in fixed bottom-safe-offset-24 left-1/2 z-[70] -translate-x-1/2 rounded-[6px] bg-[#1d1a16] px-5 py-3 text-sm whitespace-nowrap text-[#f8f3ec] shadow-xl lg:bottom-safe-offset-6">
             {toastMsg}
           </div>
         )}
       </div>
     </StoreCtx.Provider>
+  );
+}
+
+// Cart drawer: the cart is not a page navigation — a full-screen panel
+// slides in from the right over whatever page is underneath (which stays
+// exactly as it was, scroll included) and slides back out on close.
+// Transform-only motion, so it stays smooth on mobile.
+function CartDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const [mounted, setMounted] = useState(false);
+  const [inPlace, setInPlace] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setMounted(true);
+      const raf = requestAnimationFrame(() => requestAnimationFrame(() => setInPlace(true)));
+      return () => cancelAnimationFrame(raf);
+    }
+    setInPlace(false);
+    const t = setTimeout(() => setMounted(false), 500);
+    return () => clearTimeout(t);
+  }, [open]);
+
+  // While open: lock body scroll (the page underneath keeps its exact
+  // scroll position), Escape closes.
+  useEffect(() => {
+    if (!open) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = prev;
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open, onClose]);
+
+  if (!mounted) return null;
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Shopping bag"
+      className="fixed inset-0 z-[90] bg-[var(--bg)] shadow-[-24px_0_48px_-24px_rgba(29,26,22,0.5)] transition-transform duration-[480ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform motion-reduce:transition-none"
+      style={{ transform: inPlace ? "translateX(0)" : "translateX(100%)" }}
+    >
+      <div className="h-full overflow-y-auto overscroll-contain pb-16">
+        <div className="sticky top-0 z-10 border-b border-[var(--border)] bg-[var(--bg)]">
+          <div className="mx-auto flex max-w-7xl items-center justify-between px-4 py-3 md:px-8">
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Back"
+              className="flex items-center gap-1 text-[12px] font-medium tracking-[0.16em] hover:text-[#a68a64]"
+            >
+              <ChevronLeft size={18} /> BACK
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close shopping bag"
+              className="flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] hover:bg-[#f1e9db]"
+            >
+              <X size={18} />
+            </button>
+          </div>
+        </div>
+        <CartPage />
+      </div>
+    </div>
   );
 }
 
@@ -225,6 +382,27 @@ function MobileBottomNav() {
     r === "shop" || r === "product" ? "shop" :
     r === "wishlist" ? "saved" :
     r === "account" || r === "login" || r === "register" ? "account" : "";
+
+  // One shared black bubble glides between icons (iOS liquid-glass
+  // feel): measured from the real buttons, moved by transform only.
+  const dockRef = useRef<HTMLDivElement>(null);
+  const itemRefs = useRef(new Map<string, HTMLButtonElement>());
+  const [bubble, setBubble] = useState<{ x: number; w: number } | null>(null);
+  const [bubbleReady, setBubbleReady] = useState(false);
+  useLayoutEffect(() => {
+    const measure = () => {
+      const el = activeKey ? itemRefs.current.get(activeKey) : undefined;
+      if (!el || el.offsetWidth === 0) { setBubble(null); return; }
+      setBubble({ x: el.offsetLeft, w: el.offsetWidth });
+    };
+    measure();
+    const raf = requestAnimationFrame(() => setBubbleReady(true));
+    const dock = dockRef.current;
+    const ro = typeof ResizeObserver !== "undefined" && dock ? new ResizeObserver(measure) : null;
+    if (dock && ro) ro.observe(dock);
+    window.addEventListener("resize", measure);
+    return () => { cancelAnimationFrame(raf); ro?.disconnect(); window.removeEventListener("resize", measure); };
+  }, [activeKey]);
 
   const closeSearch = () => setSearchOpen(false);
   const navTo = (route: Route) => {
@@ -248,15 +426,31 @@ function MobileBottomNav() {
       <SearchShutter open={searchOpen} onClose={closeSearch} onNavigate={navTo} />
       <nav
         aria-label="Mobile"
-        className="mobile-dock fixed inset-x-0 bottom-safe-offset-3 z-[60] mx-auto w-[calc(100%-24px)] max-w-[430px] md:hidden"
+        className="mobile-dock fixed inset-x-0 bottom-safe-offset-3 z-[60] mx-auto w-[calc(100%-24px)] max-w-[430px] lg:hidden"
       >
-        <div className="flex items-stretch justify-between gap-1 rounded-full border border-white/60 bg-[#fffaf1]/85 p-1.5 shadow-[0_18px_38px_-12px_rgba(29,26,22,0.45),inset_0_1px_0_rgba(255,255,255,0.75)] backdrop-blur-md">
+        <div ref={dockRef} className="relative flex items-stretch justify-between gap-1 rounded-full border border-white/60 bg-[#fffaf1]/85 p-1.5 shadow-[0_18px_38px_-12px_rgba(29,26,22,0.45),inset_0_1px_0_rgba(255,255,255,0.75)] backdrop-blur-md">
+          {bubble && (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute top-1.5 bottom-1.5 left-0 will-change-transform"
+              style={{
+                width: bubble.w,
+                transform: `translateX(${bubble.x}px)`,
+                transition: bubbleReady
+                  ? "transform 540ms cubic-bezier(0.34, 1.25, 0.36, 1), width 540ms cubic-bezier(0.34, 1.25, 0.36, 1)"
+                  : "none",
+              }}
+            >
+              <span key={activeKey} className="dock-bubble block h-full w-full rounded-full bg-[#1d1a16] shadow-[0_8px_18px_-8px_rgba(29,26,22,0.7),inset_0_1px_0_rgba(255,255,255,0.22)]" />
+            </span>
+          )}
           {items.map((item) => {
             const isActive = item.key === activeKey;
             const Icon = item.icon;
             return (
               <button
                 key={item.key}
+                ref={(el) => { if (el) itemRefs.current.set(item.key, el); else itemRefs.current.delete(item.key); }}
                 type="button"
                 aria-label={item.aria}
                 aria-current={isActive && item.action !== "search" ? "page" : undefined}
@@ -270,7 +464,7 @@ function MobileBottomNav() {
                     store.go(item.target);
                   }
                 }}
-                className={`relative flex min-h-[52px] min-w-12 flex-1 flex-col items-center justify-center gap-0.5 rounded-full px-1 py-1.5 transition-all duration-300 ease-[cubic-bezier(0.22,0.61,0.36,1)] active:scale-90 ${isActive ? "bg-[#1d1a16] text-[#f8f3ec] shadow-[0_8px_18px_-8px_rgba(29,26,22,0.7)]" : "text-[#5c5347] hover:text-[#1d1a16]"}`}
+                className={`relative z-10 flex min-h-[52px] min-w-12 flex-1 flex-col items-center justify-center gap-0.5 rounded-full px-1 py-1.5 transition-all duration-300 ease-[cubic-bezier(0.22,0.61,0.36,1)] active:scale-90 ${isActive ? "text-[#f8f3ec]" : "text-[#5c5347] hover:text-[#1d1a16]"}`}
               >
                 <span key={`${item.key}-${isActive}`} className={isActive ? "nav-icon-pop relative" : "relative"}>
                   <Icon size={21} strokeWidth={isActive ? 2.1 : 1.8} className={item.key === "saved" && isActive ? "fill-[#f8f3ec]" : item.key === "saved" && store.wishlistIds.length > 0 ? "fill-[#1d1a16] text-[#1d1a16]" : ""} />
@@ -550,29 +744,31 @@ function Header() {
           >
             <MoreVertical size={21} />
           </button>
-          {/* PC only: the Lifey logo sits on the left, right beside the
-              three-dot sidebar button. */}
-          <div className="ml-2 hidden lg:block">
+          {/* Tablet/PC: the Lifey logo sits on the left beside the
+              three-dot sidebar button; on PC it is nudged just a
+              little further right (lg:ml-5) so it breathes. */}
+          <div className="ml-2 hidden md:block lg:ml-5">
             <Logo onClick={() => nav({ name: "home" })} />
           </div>
         </div>
-        {/* PC only: the category/nav names sit in the exact middle of
-            the header. */}
-        <nav aria-label="Main" className="absolute top-1/2 left-1/2 hidden -translate-x-1/2 -translate-y-1/2 items-center gap-7 lg:flex">
+        {/* Tablet: the same category/nav names appear in the header
+            (slightly tighter so logo, names and cart never overlap),
+            alongside the bottom dock. PC: exact middle, as before. */}
+        <nav aria-label="Main" className="hidden flex-1 items-center justify-center gap-4 md:flex lg:absolute lg:top-1/2 lg:left-1/2 lg:flex-none lg:-translate-x-1/2 lg:-translate-y-1/2 lg:gap-7">
           {NAV.map((item) => (
             <button
               key={item.label}
               type="button"
               onClick={() => nav(item.route)}
-              className="text-[12px] font-medium tracking-[0.18em] hover:text-[#a68a64]"
+              className="text-[11px] font-medium tracking-[0.12em] whitespace-nowrap hover:text-[#a68a64] lg:text-[12px] lg:tracking-[0.18em]"
             >
               {item.label}
             </button>
           ))}
         </nav>
-        {/* Mobile/tablet: logo centred as before — three-dot on the
+        {/* Mobile only: logo centred as before — three-dot on the
             left, logo in the middle, cart on the right. */}
-        <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 lg:hidden">
+        <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 md:hidden">
           <Logo onClick={() => nav({ name: "home" })} />
         </div>
         <div className="flex items-center gap-1 md:gap-2">
@@ -721,8 +917,10 @@ function Footer() {
   const store = useStore();
 
   const linkCls = "block py-0.5 text-[13px] text-[#5c5347] hover:text-[#1d1a16]";
+  // mt-36 / md:mt-48: big breathing gap between page content and
+  // footer on every page — ~144px on phones, ~192px on larger screens.
   return (
-    <footer className="mt-14">
+    <footer className="mt-36 md:mt-48">
       <div className="mx-auto grid max-w-7xl grid-cols-2 gap-x-6 gap-y-6 px-4 py-7 md:grid-cols-3 md:px-8">
         <div className="col-span-2 md:col-span-1">
           <Logo onClick={() => store.go({ name: "home" })} />
@@ -768,11 +966,11 @@ function useIdentity() {
   );
 }
 
-function SectionHeading({ kicker, title }: { kicker: string; title: string }) {
+function SectionHeading({ kicker, title }: { kicker?: string; title: string }) {
   return (
     <div className="text-center">
-      <p className="text-[10px] font-medium tracking-[0.3em] text-[var(--dim)]">{kicker}</p>
-      <h2 className="font-display mt-1.5 text-[22px] leading-tight font-medium md:text-[26px]">{title}</h2>
+      {kicker && <p className="text-[10px] font-medium tracking-[0.3em] text-[var(--dim)]">{kicker}</p>}
+      <h2 className={`font-display text-[22px] leading-tight font-medium md:text-[26px] ${kicker ? "mt-1.5" : ""}`}>{title}</h2>
       <span className="mx-auto mt-2.5 flex items-center justify-center gap-2" aria-hidden="true">
         <span className="h-px w-8 bg-[#d8c9ae]" />
         <span className="h-1.5 w-1.5 rotate-45 bg-[#a68a64]" />
@@ -797,16 +995,22 @@ function ProductCard({ product, plain = false, revealDelay = 0 }: { product: Pro
   const identity = useIdentity();
   const queryClient = useQueryClient();
   // Quick-add from the card uses the default size (M when available,
-  // otherwise the first listed size); the toast names the size added.
+  // otherwise the first listed size). Feedback lives in the button
+  // itself — Adding… then a green Added ✓ for ~1.4s. No toast, no popup.
   const defaultSize = product.sizes.includes("M") ? "M" : product.sizes[0] ?? "M";
+  const [addPhase, setAddPhase] = useState<"idle" | "adding" | "added">("idle");
+  const addTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(addTimer.current), []);
 
   const addToCart = useMutation({
     mutationFn: () => api.addToCart({ ...identity, productId: product.id, size: defaultSize, qty: 1 }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["cart"] });
-      store.toast(`${product.name} added to bag · Size ${defaultSize}`);
+      setAddPhase("added");
+      window.clearTimeout(addTimer.current);
+      addTimer.current = window.setTimeout(() => setAddPhase("idle"), 1400);
     },
-    onError: (e) => store.toast(e instanceof Error ? e.message : "Could not add to bag."),
+    onError: () => setAddPhase("idle"),
   });
   return (
     <article className="group reveal" style={revealDelay ? { animationDelay: `${revealDelay}ms` } : undefined}>
@@ -841,11 +1045,11 @@ function ProductCard({ product, plain = false, revealDelay = 0 }: { product: Pro
         <button
           type="button"
           aria-label={`Add ${product.name} to cart`}
-          disabled={product.stock <= 0 || addToCart.isPending}
-          onClick={() => addToCart.mutate()}
-          className="absolute bottom-0 left-1/2 h-[26px] min-h-0 -translate-x-1/2 rounded-t-[6px] rounded-b-none bg-black px-3.5 py-0 text-[12px] leading-none font-semibold whitespace-nowrap text-white transition-transform duration-200 active:scale-95 disabled:opacity-50"
+          disabled={product.stock <= 0 || addPhase !== "idle"}
+          onClick={() => { setAddPhase("adding"); addToCart.mutate(); }}
+          className={`absolute bottom-0 left-1/2 h-[30px] min-h-0 min-w-[94px] -translate-x-1/2 rounded-t-[6px] rounded-b-none px-3.5 py-0 text-[12px] leading-none font-semibold whitespace-nowrap text-white transition duration-200 active:scale-95 ${addPhase === "added" ? "bg-[#2e7d4f]" : "bg-black"} ${product.stock <= 0 ? "opacity-50" : ""}`}
         >
-          Add to Cart
+          {addPhase === "adding" ? "Adding…" : addPhase === "added" ? "Added ✓" : "Add to Cart"}
         </button>
       </div>
       <div className="flex flex-col items-center pt-3 text-center">
@@ -1012,47 +1216,57 @@ const SLIDES: Array<{ image: string; title: string }> = [
 // Homepage Best Sellers follow the reference order, not the shop sort.
 const BEST_SELLER_ORDER = ["linen-shirt", "floral-maxi-dress", "premium-polo", "cotton-kurta-set", "denim-jacket"];
 
-// --- Hero slider: Lifey's original inset-card structure, batabd.com's
-// measured slider motion (inspected live 2026-12-17 from the reference's
-// own hero implementation and observed across full cycles). The motion:
-// stacked layers, no track. The incoming banner sits in its final
+// --- Hero slider: Lifey's inset card, banner-over-banner clip reveal
+// (stacked layers, no track). The incoming banner sits in its final
 // position on top and is revealed by a sharp vertical clip edge
 // sweeping right-to-left for next/autoplay/wrap (mirrored for prev),
-// while the outgoing banner drifts 12% toward the exit side and dims
-// to brightness(0.55) underneath. A 2px light edge line rides the clip
-// boundary, fading in by 12% and out after 85%. The incoming image
-// settles from scale(1.12) to scale(1) over a longer tail. Transition
-// 1150ms cubic-bezier(0.77, 0, 0.18, 1); image settle 2050ms
-// cubic-bezier(0.16, 1, 0.3, 1). Autoplay 5000ms start-to-start,
-// indicator switches at transition start, wrap last->first is the same
-// forward reveal (no rewind, no clones). Autoplay pauses on hover,
-// keyboard focus, offscreen, hidden tab, and while dragging, and
-// resumes with its remaining time. Dragging rubber-bands the banner
-// at 15% of finger travel and navigates past a 50px threshold, with a
-// 450ms settle snap-back. Rapid manual input never speeds up, stacks,
-// or interrupts a transition: at most one step queues and runs only
-// after the current slide settles at full coverage, so no
-// previous-banner sliver can remain at an edge.
-const HERO_MS = 1150;
-const HERO_SETTLE_MS = 2050;
+// with a 2px light edge line riding the boundary. The outgoing banner
+// stays completely clear — no blur, no dim — and only drifts 12% in
+// the direction of travel underneath, so the reveal has depth and no
+// gap can open at either edge (the incoming cover always exceeds the
+// drift). No scale anywhere: banners never stretch or zoom.
+// Timing (2026-12-17 evening): manual slides are quick (~520ms),
+// autoplay keeps the graceful 1150ms reveal, every 5000ms
+// start-to-start, pausing on hover / focus / offscreen / hidden tab /
+// drag and resuming with its remaining time. Wrap last->first is the
+// same forward reveal (no rewind, no clones).
+// Drag is finger-tracked: the clip edge follows the finger 1:1 and
+// freezes exactly where it is held; on release it completes the slide
+// (past 20% or a flick) or glides back, in time proportional to the
+// distance left. Rapid input during a timed slide queues at most one
+// step, which runs only after full coverage — no sliver, no lockout.
+const HERO_AUTOPLAY_SLIDE_MS = 1150;
+const HERO_MANUAL_MS = 520;
 const HERO_AUTOPLAY_MS = 5000;
-const HERO_EASE = "cubic-bezier(0.77, 0, 0.18, 1)";
-const HERO_SETTLE_EASE = "cubic-bezier(0.16, 1, 0.3, 1)";
+const HERO_DRIFT = 12; // % the outgoing banner drifts under the reveal
+// Fast-off-the-mark easing: the reveal is visibly moving the instant a
+// slide starts (no dead slow start), then lands smoothly.
+const HERO_EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
 
-type HeroLayer = { key: number; index: number; dir: 1 | -1; role: "settled" | "entering" | "leaving" };
+type HeroLayer = {
+  key: number; index: number; dir: 1 | -1;
+  role: "settled" | "entering" | "leaving";
+  ms: number; drag?: boolean;
+};
+
+// Clip for the entering banner at reveal progress p (0 = hidden).
+function heroClip(dir: 1 | -1, p: number): string {
+  const hidden = `${((1 - p) * 100).toFixed(3)}%`;
+  return dir === 1 ? `inset(0 0 0 ${hidden})` : `inset(0 ${hidden} 0 0)`;
+}
 
 function HeroSlider({ onShop }: { onShop: () => void }) {
   const count = SLIDES.length;
   const [active, setActive] = useState(0);
   const activeRef = useRef(0);
-  const [layers, setLayers] = useState<HeroLayer[]>([{ key: 0, index: 0, dir: 1, role: "settled" }]);
+  const [layers, setLayers] = useState<HeroLayer[]>([{ key: 0, index: 0, dir: 1, role: "settled", ms: HERO_MANUAL_MS }]);
   const layersRef = useRef<HeroLayer[]>(layers);
   const layerEls = useRef(new Map<number, HTMLDivElement>());
-  const layerImgs = useRef(new Map<number, HTMLImageElement>());
   const layerEdges = useRef(new Map<number, HTMLSpanElement>());
-  const layerMedia = useRef(new Map<number, HTMLButtonElement>());
   const animsRef = useRef(new Map<number, Animation[]>());
-  const startedRef = useRef(new Set<number>());
+  // Keyed by layer+role: a banner that entered earlier must still get
+  // its leaving drift when it later slides out.
+  const startedRef = useRef(new Set<string>());
   const keyRef = useRef(1);
   const busyRef = useRef(false);
   const queuedRef = useRef<{ target: number; dir: 1 | -1 } | null>(null);
@@ -1067,7 +1281,13 @@ function HeroSlider({ onShop }: { onShop: () => void }) {
   const suppressClickRef = useRef(false);
   const swipeRef = useRef<{
     pointerId: number; startX: number; startY: number; dx: number;
-    visual: boolean; locked: boolean;
+    visual: boolean; locked: boolean; width: number;
+    lastX: number; lastT: number; velocity: number; // px/ms, for flicks
+  } | null>(null);
+  // Live finger-tracked drag, if any.
+  const dragRef = useRef<{
+    dir: 1 | -1; target: number; from: number;
+    enteringKey: number; leavingKey: number; progress: number;
   } | null>(null);
   const reducedMotion = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 
@@ -1135,7 +1355,8 @@ function HeroSlider({ onShop }: { onShop: () => void }) {
   const cancelLayerAnims = useCallback((key: number) => {
     for (const a of animsRef.current.get(key) ?? []) a.cancel();
     animsRef.current.delete(key);
-    startedRef.current.delete(key);
+    startedRef.current.delete(`${key}:entering`);
+    startedRef.current.delete(`${key}:leaving`);
   }, []);
 
   // A transition landed: the entering banner is at exact full coverage,
@@ -1149,7 +1370,7 @@ function HeroSlider({ onShop }: { onShop: () => void }) {
     for (const l of layersRef.current) {
       if (l.key !== key) cancelLayerAnims(l.key);
     }
-    updateLayers([{ ...top, role: "settled" }]);
+    updateLayers([{ ...top, role: "settled", drag: false }]);
     const q = queuedRef.current;
     queuedRef.current = null;
     if (q && q.target !== activeRef.current) navigateRef.current?.(q.target, q.dir, true);
@@ -1162,6 +1383,7 @@ function HeroSlider({ onShop }: { onShop: () => void }) {
       // (repeat clicks overwrite it, never stack or accelerate); an
       // autoplay tick mid-transition is simply dropped.
       if (manual) queuedRef.current = target === activeRef.current ? null : { target, dir };
+      else resetAutoplay(); // dropped tick must still reschedule autoplay
       return;
     }
     if (target === activeRef.current) {
@@ -1173,9 +1395,10 @@ function HeroSlider({ onShop }: { onShop: () => void }) {
     busyRef.current = true;
     resetAutoplay();
     const key = keyRef.current++;
+    const ms = manual ? HERO_MANUAL_MS : HERO_AUTOPLAY_SLIDE_MS;
     updateLayers([
-      { ...top, dir, role: "leaving" },
-      { key, index: target, dir, role: "entering" },
+      { ...top, dir, role: "leaving", ms, drag: false },
+      { key, index: target, dir, role: "entering", ms },
     ]);
     activeRef.current = target;
     setActive(target);
@@ -1193,15 +1416,35 @@ function HeroSlider({ onShop }: { onShop: () => void }) {
     navigate(i, i > activeRef.current ? 1 : -1, true);
   }, [navigate, resetAutoplay]);
 
+  // Paint the live drag: clip edge under the finger, outgoing banner
+  // drifted proportionally, edge line on the boundary. Direct style
+  // writes only — no React renders while the finger moves.
+  const applyDragStyles = useCallback(() => {
+    const d = dragRef.current;
+    if (!d) return;
+    const entering = layerEls.current.get(d.enteringKey);
+    const leaving = layerEls.current.get(d.leavingKey);
+    if (entering) entering.style.clipPath = heroClip(d.dir, d.progress);
+    if (leaving) leaving.style.transform = `translateX(${(-d.dir * HERO_DRIFT * d.progress).toFixed(3)}%)`;
+    const edge = layerEdges.current.get(d.enteringKey);
+    if (edge) {
+      edge.style.left = d.dir === 1 ? `${((1 - d.progress) * 100).toFixed(3)}%` : `${(d.progress * 100).toFixed(3)}%`;
+      edge.style.opacity = d.progress > 0.01 && d.progress < 0.99 ? "1" : "0";
+    }
+  }, []);
+
   // Start each layer's motion the moment it mounts, driven by the Web
   // Animations API with the reference's exact durations and easings —
   // compositor-timed, no per-frame React renders.
   useLayoutEffect(() => {
     for (const layer of layers) {
-      if (layer.role === "settled" || startedRef.current.has(layer.key)) continue;
+      if (layer.role === "settled") continue;
+      if (layer.drag) { applyDragStyles(); continue; }
+      const startId = `${layer.key}:${layer.role}`;
+      if (startedRef.current.has(startId)) continue;
       const el = layerEls.current.get(layer.key);
       if (!el) continue;
-      startedRef.current.add(layer.key);
+      startedRef.current.add(startId);
       const anims: Animation[] = [];
       const canAnimate = typeof el.animate === "function";
       if (layer.role === "entering") {
@@ -1221,16 +1464,9 @@ function HeroSlider({ onShop }: { onShop: () => void }) {
               { clipPath: layer.dir === 1 ? "inset(0 0 0 100%)" : "inset(0 100% 0 0)" },
               { clipPath: "inset(0 0 0 0)" },
             ],
-            { duration: HERO_MS, easing: HERO_EASE, fill: "both" },
+            { duration: layer.ms, easing: HERO_EASE, fill: "both" },
           );
           anims.push(clip);
-          const img = layerImgs.current.get(layer.key);
-          if (img) {
-            anims.push(img.animate(
-              [{ transform: "scale(1.12)" }, { transform: "scale(1)" }],
-              { duration: HERO_SETTLE_MS, easing: HERO_SETTLE_EASE, fill: "both" },
-            ));
-          }
           const edge = layerEdges.current.get(layer.key);
           if (edge) {
             anims.push(edge.animate(
@@ -1240,7 +1476,7 @@ function HeroSlider({ onShop }: { onShop: () => void }) {
                 { opacity: 1, offset: 0.85 },
                 { left: layer.dir === 1 ? "0%" : "calc(100% - 2px)", opacity: 0, offset: 1 },
               ],
-              { duration: HERO_MS, easing: HERO_EASE, fill: "both" },
+              { duration: layer.ms, easing: HERO_EASE, fill: "both" },
             ));
           }
           clip.onfinish = () => settleTransition(layer.key);
@@ -1248,33 +1484,91 @@ function HeroSlider({ onShop }: { onShop: () => void }) {
           // reveal somehow hasn't landed shortly after its duration,
           // force the exact settled state instead of leaving a
           // partial clip behind.
-          window.setTimeout(() => settleTransition(layer.key), HERO_MS + 300);
+          window.setTimeout(() => settleTransition(layer.key), layer.ms + 300);
         } else {
           window.setTimeout(() => settleTransition(layer.key), 0);
         }
       } else if (layer.role === "leaving" && !reducedMotion && canAnimate) {
+        // Clear (no blur/dim), drifting 12% in the direction of travel.
         anims.push(el.animate(
           [
-            { transform: "translateX(0%)", filter: "brightness(1)" },
-            { transform: `translateX(${layer.dir === 1 ? -12 : 12}%)`, filter: "brightness(0.55)" },
+            { transform: "translateX(0%)" },
+            { transform: `translateX(${-layer.dir * HERO_DRIFT}%)` },
           ],
-          { duration: HERO_MS, easing: HERO_EASE, fill: "both" },
+          { duration: layer.ms, easing: HERO_EASE, fill: "both" },
         ));
       }
       if (anims.length) {
         animsRef.current.set(layer.key, [...(animsRef.current.get(layer.key) ?? []), ...anims]);
       }
     }
-  }, [layers, reducedMotion, settleTransition]);
+  }, [layers, reducedMotion, settleTransition, applyDragStyles]);
 
   useEffect(() => () => {
     queuedRef.current = null;
     for (const key of [...animsRef.current.keys()]) cancelLayerAnims(key);
   }, [cancelLayerAnims]);
 
-  // Drag/swipe: the banner rubber-bands at 15% of finger travel;
-  // releasing past 50px slides, otherwise it snaps back over 450ms.
+  // Drag/swipe: finger-tracked. The clip edge follows the finger 1:1
+  // and freezes wherever it is held; release completes or returns.
   // A drag never triggers the slide's Shop click; a plain tap does.
+  const finishDrag = (commit: boolean) => {
+    const d = dragRef.current;
+    if (!d) return;
+    dragRef.current = null;
+    const entering = layerEls.current.get(d.enteringKey);
+    const leaving = layerEls.current.get(d.leavingKey);
+    const p = d.progress;
+    if (commit) {
+      activeRef.current = d.target;
+      setActive(d.target);
+      resetAutoplay();
+    }
+    let done = false;
+    const land = () => {
+      if (done) return;
+      done = true;
+      if (commit) {
+        settleTransition(d.enteringKey);
+      } else {
+        // Glide-back landed: exact original banner, no partial clip.
+        busyRef.current = false;
+        queuedRef.current = null;
+        if (leaving) leaving.style.transform = "";
+        cancelLayerAnims(d.enteringKey);
+        cancelLayerAnims(d.leavingKey);
+        updateLayers([{ key: d.leavingKey, index: d.from, dir: d.dir, role: "settled", ms: HERO_MANUAL_MS }]);
+      }
+    };
+    if (!entering || typeof entering.animate !== "function") { land(); return; }
+    // Time proportional to the distance left, from the 520ms manual slide.
+    const ms = Math.max(140, (commit ? 1 - p : p) * HERO_MANUAL_MS);
+    const clip = entering.animate(
+      [{ clipPath: heroClip(d.dir, p) }, { clipPath: heroClip(d.dir, commit ? 1 : 0) }],
+      { duration: ms, easing: HERO_EASE, fill: "both" },
+    );
+    const anims: Animation[] = [clip];
+    if (leaving) {
+      anims.push(leaving.animate(
+        [
+          { transform: `translateX(${(-d.dir * HERO_DRIFT * p).toFixed(3)}%)` },
+          { transform: `translateX(${commit ? -d.dir * HERO_DRIFT : 0}%)` },
+        ],
+        { duration: ms, easing: HERO_EASE, fill: "both" },
+      ));
+    }
+    const edge = layerEdges.current.get(d.enteringKey);
+    if (edge) {
+      anims.push(edge.animate(
+        [{ opacity: edge.style.opacity || "0" }, { opacity: 0 }],
+        { duration: ms, easing: "ease-out", fill: "both" },
+      ));
+    }
+    animsRef.current.set(d.enteringKey, [...(animsRef.current.get(d.enteringKey) ?? []), ...anims]);
+    clip.onfinish = land;
+    window.setTimeout(land, ms + 250); // watchdog: never a partial clip
+  };
+
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (swipeRef.current) return;
     if (e.pointerType === "mouse" && e.button !== 0) return;
@@ -1283,8 +1577,10 @@ function HeroSlider({ onShop }: { onShop: () => void }) {
       pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, dx: 0,
       visual: false,
       // Finger down mid-transition: this gesture must not interrupt
-      // or speed up the slide already in flight.
+      // or speed up the slide already in flight (one step may queue).
       locked: busyRef.current,
+      width: e.currentTarget.clientWidth || 1,
+      lastX: e.clientX, lastT: performance.now(), velocity: 0,
     };
     suppressClickRef.current = false;
     try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* capture is best-effort */ }
@@ -1300,19 +1596,58 @@ function HeroSlider({ onShop }: { onShop: () => void }) {
     if (!s || e.pointerId !== s.pointerId) return;
     s.dx = e.clientX - s.startX;
     const dy = e.clientY - s.startY;
+    const now = performance.now();
+    if (now > s.lastT) {
+      s.velocity = (e.clientX - s.lastX) / (now - s.lastT);
+      s.lastX = e.clientX;
+      s.lastT = now;
+    }
+    const d = dragRef.current;
+    if (d) {
+      // 1:1 with the finger; pulling back past the start simply
+      // returns the edge to zero. Holding still freezes it exactly.
+      d.progress = Math.min(1, Math.max(0, (d.dir === 1 ? -s.dx : s.dx) / s.width));
+      applyDragStyles();
+      return;
+    }
     if (s.locked) {
       if (Math.abs(s.dx) > 10) suppressClickRef.current = true;
+      // Swipe during a timed slide: at most one step queues and runs
+      // only after the current banner settles at full coverage.
+      if (!s.visual && Math.abs(s.dx) > 24 && Math.abs(s.dx) > Math.abs(dy)) {
+        s.visual = true;
+        if (s.dx < 0) goNext();
+        else goPrev();
+      }
       return;
     }
     if (Math.abs(s.dx) > 8 && Math.abs(s.dx) > Math.abs(dy)) {
       s.visual = true;
+      suppressClickRef.current = true;
       setDragging(true);
-      const top = layersRef.current[layersRef.current.length - 1];
-      const media = top ? layerMedia.current.get(top.key) : undefined;
-      if (media) {
-        media.style.transition = "none";
-        media.style.transform = `translateX(${(s.dx * 0.15).toFixed(1)}px)`;
+      if (reducedMotion) {
+        if (Math.abs(s.dx) > 24) {
+          s.locked = true;
+          if (s.dx < 0) goNext();
+          else goPrev();
+        }
+        return;
       }
+      const top = layersRef.current[layersRef.current.length - 1];
+      if (!top) return;
+      const dir: 1 | -1 = s.dx < 0 ? 1 : -1;
+      const target = (activeRef.current + dir + count) % count;
+      const key = keyRef.current++;
+      busyRef.current = true;
+      dragRef.current = {
+        dir, target, from: activeRef.current,
+        enteringKey: key, leavingKey: top.key,
+        progress: Math.min(1, Math.abs(s.dx) / s.width),
+      };
+      updateLayers([
+        { ...top, dir, role: "leaving", ms: HERO_MANUAL_MS, drag: true },
+        { key, index: target, dir, role: "entering", ms: HERO_MANUAL_MS, drag: true },
+      ]);
     }
   };
 
@@ -1321,18 +1656,21 @@ function HeroSlider({ onShop }: { onShop: () => void }) {
     if (!s) return;
     if (pointerId !== undefined && pointerId !== s.pointerId) return;
     swipeRef.current = null;
-    if (s.visual) {
-      const top = layersRef.current[layersRef.current.length - 1];
-      const media = top ? layerMedia.current.get(top.key) : undefined;
-      if (media) {
-        media.style.transition = `transform 450ms ${HERO_SETTLE_EASE}`;
-        media.style.transform = "";
-      }
-      setDragging(false);
+    if (s.visual) setDragging(false);
+    const d = dragRef.current;
+    if (d) {
+      suppressClickRef.current = true;
+      // A held finger has ~no velocity, so a freeze-then-release is
+      // judged on distance alone; a real flick commits from 3%.
+      if (performance.now() - s.lastT > 80) s.velocity = 0; // held still
+      const flick = Math.abs(s.velocity) > 0.35 && (d.dir === 1 ? s.velocity < 0 : s.velocity > 0);
+      finishDrag(!cancelled && (d.progress >= 0.2 || (flick && d.progress > 0.03)));
+      return;
     }
     if (s.locked) return;
     if (Math.abs(s.dx) > 10) suppressClickRef.current = true;
-    if (!cancelled && Math.abs(s.dx) > 50) {
+    // Fallback for a flick so fast no move event crossed the threshold.
+    if (!cancelled && Math.abs(s.dx) > 24) {
       suppressClickRef.current = true;
       if (s.dx < 0) goNext();
       else goPrev();
@@ -1419,26 +1757,15 @@ function HeroSlider({ onShop }: { onShop: () => void }) {
             >
               <button
                 type="button"
-                ref={(el) => {
-                  if (el) layerMedia.current.set(layer.key, el);
-                  else layerMedia.current.delete(layer.key);
-                }}
                 aria-label={`Shop the ${s.title}`}
                 tabIndex={isTop ? undefined : -1}
                 className="block h-full w-full cursor-pointer touch-pan-y"
               >
                 <img
-                  ref={(el) => {
-                    if (el) layerImgs.current.set(layer.key, el);
-                    else layerImgs.current.delete(layer.key);
-                  }}
                   src={photo(s.image)}
                   alt={isTop ? `Lifey ${s.title}` : ""}
                   decoding="async"
                   className="absolute inset-0 h-full w-full rounded-none object-cover object-[72%_50%] will-change-transform md:object-[62%_50%]"
-                  style={{
-                    transform: layer.role === "entering" && !reducedMotion ? "scale(1.12)" : undefined,
-                  }}
                   draggable={false}
                 />
               </button>
@@ -1475,7 +1802,7 @@ function HeroSlider({ onShop }: { onShop: () => void }) {
           className={`absolute top-1/2 left-3 z-20 hidden h-10 w-10 items-center justify-center rounded-full bg-black/30 text-white backdrop-blur-md hover:bg-black/45 focus-visible:opacity-100 md:flex ${hoverSide === "left" ? "opacity-100" : "opacity-0"}`}
           style={{
             transform: `translateY(-50%) translateX(${hoverSide === "left" ? 0 : -10}px)`,
-            transition: `opacity 350ms ease, transform 450ms ${HERO_SETTLE_EASE}, background-color 300ms ease`,
+            transition: `opacity 350ms ease, transform 450ms ${HERO_EASE}, background-color 300ms ease`,
           }}
         >
           <ChevronLeft size={20} />
@@ -1488,7 +1815,7 @@ function HeroSlider({ onShop }: { onShop: () => void }) {
           className={`absolute top-1/2 right-12 z-20 hidden h-10 w-10 items-center justify-center rounded-full bg-black/30 text-white backdrop-blur-md hover:bg-black/45 focus-visible:opacity-100 md:flex ${hoverSide === "right" ? "opacity-100" : "opacity-0"}`}
           style={{
             transform: `translateY(-50%) translateX(${hoverSide === "right" ? 0 : 10}px)`,
-            transition: `opacity 350ms ease, transform 450ms ${HERO_SETTLE_EASE}, background-color 300ms ease`,
+            transition: `opacity 350ms ease, transform 450ms ${HERO_EASE}, background-color 300ms ease`,
           }}
         >
           <ChevronRight size={20} />
@@ -1558,7 +1885,7 @@ function HomePage() {
               <button
                 type="button"
                 onClick={() => store.go({ name: "shop", audience: tile.audience })}
-                className="relative block h-14 w-full overflow-hidden rounded-full sm:h-24 md:h-40"
+                className="relative block h-14 w-full overflow-hidden rounded-full sm:h-24 md:h-40 lg:h-32"
                 aria-label={`Open ${tile.label.toLowerCase()} collection page`}
               >
                 <img src={photo(tile.image)} alt={`${tile.label} collection`} loading="lazy" className="absolute inset-0 h-full w-full rounded-none object-cover object-top" />
@@ -1573,7 +1900,7 @@ function HomePage() {
       {/* Categories — big circle tiles, continuously sliding row */}
       <section className="mx-auto max-w-7xl px-3 pt-10 md:px-8 md:pt-16">
         <Reveal>
-        <SectionHeading kicker="TOP CATEGORIES" title="Shop By Category" />
+        <SectionHeading title="Shop By Category" />
         <CategoryRow onPick={(cat) => store.go({ name: "shop", category: cat })} />
         </Reveal>
       </section>
@@ -1597,11 +1924,11 @@ function HomePage() {
       </section>
 
       {[
-        { kicker: "SEASONAL EDIT", title: "Winter Collection", items: winterCollection },
-        { kicker: "DRESS SHARP", title: "Formal Collection", items: formalCollection },
+        { title: "Winter Collection", items: winterCollection },
+        { title: "Formal Collection", items: formalCollection },
       ].map((section) => section.items.length > 0 && (
         <section key={section.title} className="mx-auto max-w-7xl px-3 pt-10 md:px-8 md:pt-16" aria-label={section.title}>
-          <SectionHeading kicker={section.kicker} title={section.title} />
+          <SectionHeading title={section.title} />
           <div className="mt-6 grid grid-cols-2 gap-x-3 gap-y-8 md:mt-10 md:grid-cols-3 md:gap-x-4 lg:grid-cols-4">
             {section.items.map((p, i) => (
               <ProductCard key={p.id} product={p} revealDelay={(i % 4) * 60} />
@@ -1609,28 +1936,6 @@ function HomePage() {
           </div>
         </section>
       ))}
-
-      {/* Wardrobe banner — rack photo left, beige panel right, rounded card */}
-      <section className="mx-auto max-w-7xl px-3 pt-10 md:px-8 md:pt-16">
-        <Reveal>
-        <div className="grid grid-cols-[1.45fr_1fr] overflow-hidden rounded-[6px] bg-[#f1e9db] md:grid-cols-[1.5fr_1fr]">
-          <img src={photo("banner-wardrobe")} alt="A rail of new-season clothing" loading="lazy" className="h-full min-h-36 w-full object-cover md:min-h-64" />
-          <div className="flex flex-col justify-center p-4 sm:p-8 md:p-12">
-            <p className="text-[8px] font-medium tracking-[0.28em] text-[var(--dim)] md:text-[11px] md:tracking-[0.3em]">NEW SEASON, NEW YOU.</p>            <h2 className="font-display mt-2 text-lg font-medium md:mt-3 md:text-[26px]">Refresh Your Wardrobe</h2>
-            <p className="mt-2 text-[10px] leading-relaxed text-[#5c5347] md:mt-3 md:text-sm">
-              Explore the latest styles curated for the season.
-            </p>
-            <button
-              type="button"
-              onClick={() => store.go({ name: "shop" })}
-              className="mt-4 self-start rounded-[6px] bg-[#1d1a16] px-4 py-2.5 text-[9px] font-medium tracking-[0.18em] text-[#f8f3ec] md:mt-6 md:px-6 md:py-3 md:text-[12px]"
-            >
-              EXPLORE COLLECTION
-            </button>
-          </div>
-        </div>
-        </Reveal>
-      </section>
 
     </div>
   );
@@ -1736,7 +2041,7 @@ function SortDropdown({ value, onChange }: { value: SortKey; onChange: (next: So
             openPanel(true);
           }
         }}
-        className={`flex h-10 w-[212px] max-w-[calc(100vw-6rem)] items-center justify-between gap-2 border bg-[var(--surface)] pr-2.5 pl-3.5 text-left text-sm shadow-[0_2px_10px_-4px_rgba(29,26,22,0.25)] transition-colors duration-200 ${
+        className={`flex h-10 w-[212px] max-w-[calc(100vw-6rem)] items-center justify-between gap-2 border bg-[var(--surface)] pr-2.5 pl-3.5 text-left text-sm transition-colors duration-200 ${
           open && !closing
             ? "border-[#1d1a16]"
             : "border-[var(--border)] hover:border-[#a68a64]"
@@ -1757,7 +2062,7 @@ function SortDropdown({ value, onChange }: { value: SortKey; onChange: (next: So
         <div
           role="listbox"
           aria-label="Sort products"
-          className={`absolute inset-x-0 top-[calc(100%+8px)] z-40 overflow-hidden border border-[var(--border)] bg-[var(--surface)] shadow-[0_28px_48px_-18px_rgba(29,26,22,0.45)] ${
+          className={`absolute inset-x-0 top-[calc(100%+8px)] z-40 overflow-hidden border border-[var(--border)] bg-[var(--surface)] ${
             closing ? "sort-shutter-out" : "sort-shutter-in"
           }`}
         >
@@ -1817,16 +2122,11 @@ function ShopPage({ route }: { route: ShopRoute }) {
     return Number(b.featured) - Number(a.featured);
   });
 
-  const heading = route.query
-    ? `Results for “${route.query}”`
-    : category ?? (audience ? `${audience[0]!.toUpperCase()}${audience.slice(1)} Collection` : "All Products");
-
   return (
-    <div className="mx-auto max-w-7xl px-4 pt-10 md:px-8">
-      <p className="text-center text-[11px] font-medium tracking-[0.34em] text-[var(--dim)]">THE COLLECTION</p>
-      <h1 className="font-display mt-2 text-center text-[22px] leading-tight font-medium md:text-[26px]">{heading}</h1>
-
-      <div className="mt-8 flex flex-wrap items-center justify-between gap-4 border-y border-[var(--border)] py-4">
+    <div className="mx-auto max-w-7xl px-4 pt-4 md:px-8 md:pt-6">
+      {/* No heading block: header, then straight to Max price / count /
+          Sort and the products. */}
+      <div className="flex flex-wrap items-center justify-between gap-4 border-y border-[var(--border)] py-4">
         <label className="flex items-center gap-3 text-sm">
           <span className="text-[var(--dim)]">Max price {taka(maxPrice)}</span>
           <input
@@ -1898,7 +2198,6 @@ function ProductPage({ slug }: { slug: string }) {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["cart"] });
-      store.toast("Added to bag");
       store.go({ name: "cart" });
     },
     onError: (e) => store.toast(e instanceof Error ? e.message : "Could not add to bag."),
@@ -1956,7 +2255,7 @@ function ProductPage({ slug }: { slug: string }) {
         </div>
         <div>
           <p className="text-[11px] font-medium tracking-[0.3em] text-[var(--dim)]">{product.category.toUpperCase()} · {product.audience.toUpperCase()}</p>
-          <h1 className="font-display mt-1.5 text-3xl font-medium md:mt-2 md:text-4xl">{product.name}</h1>
+          <h1 className="font-display mt-1.5 text-2xl leading-tight font-medium md:mt-2 md:text-[28px]">{product.name}</h1>
           <p className="mt-3 flex items-baseline gap-3 md:mt-4">
             <span className="font-display text-2xl md:text-3xl">{taka(product.price)}</span>
             {product.compareAt && (
@@ -1969,9 +2268,21 @@ function ProductPage({ slug }: { slug: string }) {
             )}
           </p>
           <div className="mt-5 md:mt-7">
-            <p className="text-[12px] font-semibold tracking-[0.18em]">
-              SELECT SIZE {size && <span className="ml-2 font-normal tracking-normal text-[var(--dim)]">— {size}</span>}
-            </p>
+            <div className="flex items-center justify-between gap-3">
+              <p className="text-[12px] font-semibold tracking-[0.18em]">
+                SELECT SIZE {size && <span className="ml-2 font-normal tracking-normal text-[var(--dim)]">— {size}</span>}
+              </p>
+              {/* Saved: small icon only, far right of the size line */}
+              <button
+                type="button"
+                aria-label={saved ? "Remove from wishlist" : "Save to wishlist"}
+                aria-pressed={saved}
+                onClick={() => toggleWish.mutate()}
+                className="flex h-8 w-8 shrink-0 items-center justify-center border border-[var(--border)] bg-[var(--surface)] transition duration-200 active:scale-90"
+              >
+                <Bookmark size={16} className={saved ? "fill-[#1d1a16] text-[#1d1a16]" : ""} />
+              </button>
+            </div>
             <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Sizes">
               {product.sizes.map((s) => (
                 <button
@@ -2011,16 +2322,7 @@ function ProductPage({ slug }: { slug: string }) {
               }}
               className="flex flex-1 items-center justify-center gap-2 bg-[#1d1a16] px-6 py-3.5 text-[12px] font-medium tracking-[0.2em] text-[#f8f3ec] disabled:opacity-40 md:flex-none md:px-10"
             >
-              <ShoppingBag size={16} /> ADD TO BAG
-            </button>
-            <button
-              type="button"
-              aria-label={saved ? "Remove from wishlist" : "Save to wishlist"}
-              aria-pressed={saved}
-              onClick={() => toggleWish.mutate()}
-              className="flex items-center justify-center border border-[var(--border)] bg-[var(--surface)] px-4"
-            >
-              <Bookmark size={19} className={saved ? "fill-[#1d1a16] text-[#1d1a16]" : ""} />
+              <ShoppingCart size={17} /> ADD TO CART
             </button>
           </div>
 
@@ -2152,7 +2454,6 @@ function CheckoutPage() {
   const cart = useQuery({ queryKey: ["cart", identity], queryFn: () => api.getCart(identity) });
   const lines = cart.data?.lines ?? [];
   const [form, setForm] = useState({ name: store.user?.name ?? "", phone: "", address: "", city: "Dhaka" });
-  const [payment, setPayment] = useState<"cod" | "bkash">("cod");
   const [error, setError] = useState("");
   const orderKey = useRef(crypto.randomUUID());
 
@@ -2162,7 +2463,7 @@ function CheckoutPage() {
   const place = useMutation({
     mutationFn: () =>
       api.placeOrder({
-        ...identity, ...form, payment, clientOrderKey: orderKey.current,
+        ...identity, ...form, payment: "cod", clientOrderKey: orderKey.current,
       }),
     onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: ["cart"] });
@@ -2223,19 +2524,13 @@ function CheckoutPage() {
           </div>
 
           <h2 className="mt-9 text-[12px] font-semibold tracking-[0.22em]">PAYMENT METHOD</h2>
-          <div className="mt-4 space-y-3">
-            <label className={`flex cursor-pointer items-start gap-3 border p-4 ${payment === "cod" ? "border-[#1d1a16] bg-[var(--surface)]" : "border-[var(--border)]"}`}>
-              <input type="radio" name="payment" value="cod" checked={payment === "cod"} onChange={() => setPayment("cod")} className="mt-1 accent-[#1d1a16]" />
+          <div className="mt-4">
+            {/* Cash on Delivery is the only payment method. */}
+            <label className="flex items-start gap-3 border border-[#1d1a16] bg-[var(--surface)] p-4">
+              <input type="radio" name="payment" value="cod" checked readOnly className="mt-1 accent-[#1d1a16]" />
               <span>
                 <span className="block text-sm font-semibold">Cash on Delivery</span>
                 <span className="mt-0.5 block text-sm text-[var(--dim)]">Pay in cash when your order arrives at your door.</span>
-              </span>
-            </label>
-            <label className={`flex cursor-pointer items-start gap-3 border p-4 ${payment === "bkash" ? "border-[#1d1a16] bg-[var(--surface)]" : "border-[var(--border)]"}`}>
-              <input type="radio" name="payment" value="bkash" checked={payment === "bkash"} onChange={() => setPayment("bkash")} className="mt-1 accent-[#1d1a16]" />
-              <span>
-                <span className="block text-sm font-semibold">bKash</span>
-                <span className="mt-0.5 block text-sm text-[var(--dim)]">After placing the order, we will call your number with our bKash payment details to confirm it.</span>
               </span>
             </label>
           </div>
@@ -2335,40 +2630,64 @@ function WishlistPage() {
 function OrderCard({ order }: { order: Order }) {
   const steps = ["Pending", "Confirmed", "Shipped", "Delivered"];
   const stepIndex = order.status === "Cancelled" ? -1 : steps.indexOf(order.status);
+  const productCount = order.items.length;
+  const itemCount = order.items.reduce((sum, item) => sum + item.qty, 0);
   return (
-    <article className="rounded-[6px] border border-[var(--border)] bg-[var(--surface)] p-5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="font-semibold">
-          Order {order.number}
-          <span className="ml-3 text-sm font-normal text-[var(--dim)]">
+    <article className="overflow-hidden rounded-[6px] border border-[var(--border)] bg-[var(--surface)] shadow-[0_14px_30px_-20px_rgba(29,26,22,0.45)]">
+      {/* Warm header strip: order number, date and a clear status pill */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[#f3ecdf] px-5 py-4">
+        <div>
+          <p className="font-display text-[17px] leading-tight font-semibold tracking-[0.02em]">Order {order.number}</p>
+          <p className="mt-0.5 text-[12px] text-[var(--dim)]">
             {new Date(order.createdAt).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}
-          </span>
-        </p>
-        <span className={`px-2.5 py-1 text-[11px] font-semibold tracking-[0.12em] ${order.status === "Cancelled" ? "bg-red-100 text-red-800" : "bg-[#f1e9db] text-[#1d1a16]"}`}>
+            {" · "}
+            {productCount} {productCount === 1 ? "product" : "products"} · {itemCount} {itemCount === 1 ? "item" : "items"}
+          </p>
+        </div>
+        <span className={`rounded-[6px] px-3 py-1.5 text-[11px] font-semibold tracking-[0.12em] ${order.status === "Cancelled" ? "bg-red-100 text-red-800" : order.status === "Pending" ? "bg-[#1d1a16] text-[#f8f3ec]" : "bg-[#e7dccb] text-[#1d1a16]"}`}>
           {order.status.toUpperCase()}
         </span>
       </div>
-      {order.status !== "Cancelled" && (
-        <div className="mt-4 flex items-center gap-1" aria-label={`Order progress: ${order.status}`}>
-          {steps.map((step, i) => (
-            <div key={step} className="flex flex-1 flex-col gap-1.5">
-              <span className={`h-1.5 ${i <= stepIndex ? "bg-[#1d1a16]" : "bg-[#e7dccb]"}`} />
-              <span className={`text-[10px] tracking-wide ${i <= stepIndex ? "font-semibold" : "text-[var(--dim)]"}`}>{step}</span>
-            </div>
+      <div className="p-5">
+        {order.status !== "Cancelled" && (
+          <div className="flex items-center gap-1" aria-label={`Order progress: ${order.status}`}>
+            {steps.map((step, i) => (
+              <div key={step} className="flex flex-1 flex-col gap-1.5">
+                <span className={`h-1.5 rounded-full ${i <= stepIndex ? "bg-[#1d1a16]" : "bg-[#e7dccb]"}`} />
+                <span className={`text-[10px] tracking-wide ${i <= stepIndex ? "font-semibold" : "text-[var(--dim)]"}`}>{step}</span>
+              </div>
+            ))}
+          </div>
+        )}
+        {/* Every ordered product with its photo, size and quantity */}
+        <ul className="mt-5 divide-y divide-[var(--border)]">
+          {order.items.map((item, i) => (
+            <li key={i} className="flex items-center gap-3.5 py-3 first:pt-0 last:pb-0">
+              <span className="relative shrink-0">
+                <img
+                  src={cardPhoto(item.imageKey ?? "")}
+                  alt={item.name}
+                  loading="lazy"
+                  className="h-[70px] w-14 rounded-[6px] border border-[var(--border)] bg-[#efe7d8] object-cover object-top"
+                />
+                <span className="absolute -top-1.5 -right-1.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-[#1d1a16] px-1 text-[10px] font-bold text-[#f8f3ec]">
+                  ×{item.qty}
+                </span>
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm font-medium">{item.name}</span>
+                <span className="mt-0.5 block text-[12px] text-[var(--dim)]">
+                  Size {item.size} · {item.qty} {item.qty === 1 ? "piece" : "pieces"}
+                </span>
+              </span>
+              <span className="shrink-0 text-sm font-medium">{taka(item.price * item.qty)}</span>
+            </li>
           ))}
+        </ul>
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-4 text-sm">
+          <span className="text-[var(--dim)]">Cash on Delivery · Deliver to {order.city}</span>
+          <span className="text-[15px] font-semibold">Total {taka(order.total)}</span>
         </div>
-      )}
-      <ul className="mt-4 space-y-1.5 text-sm text-[#5c5347]">
-        {order.items.map((item, i) => (
-          <li key={i} className="flex justify-between gap-3">
-            <span>{item.name} · Size {item.size} × {item.qty}</span>
-            <span>{taka(item.price * item.qty)}</span>
-          </li>
-        ))}
-      </ul>
-      <div className="mt-4 flex flex-wrap justify-between gap-2 border-t border-[var(--border)] pt-3 text-sm">
-        <span className="text-[var(--dim)]">{order.payment === "cod" ? "Cash on Delivery" : "bKash"} · Deliver to {order.city}</span>
-        <span className="font-semibold">Total {taka(order.total)}</span>
       </div>
     </article>
   );
@@ -2404,7 +2723,7 @@ function AuthPage({ mode }: { mode: "login" | "register" }) {
         onSubmit={(e) => {
           e.preventDefault();
           setError("");
-          if (mode === "register" && name.trim().length < 2) { setError("Please enter your name."); return; }
+          if (mode === "register" && name.trim().length < 2) { setError("Please enter your username."); return; }
           if (!email.includes("@")) { setError("Please enter a valid email address."); return; }
           if (password.length < 6) { setError("Password must be at least 6 characters."); return; }
           auth.mutate();
@@ -2412,24 +2731,24 @@ function AuthPage({ mode }: { mode: "login" | "register" }) {
       >
         {mode === "register" && (
           <div className="mb-4">
-            <label htmlFor="auth-name" className={labelCls}>FULL NAME</label>
-            <input required maxLength={60} id="auth-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Your name" className={inputCls} />
+            <label htmlFor="auth-name" className={labelCls}>USERNAME</label>
+            <input required maxLength={60} id="auth-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Enter username" className={inputCls} />
           </div>
         )}
         <div className="mb-4">
           <label htmlFor="auth-email" className={labelCls}>EMAIL ADDRESS</label>
           {mode === "login" ? (
-            <input type="email" required maxLength={120} id="auth-email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" className={inputCls} />
+            <input type="email" required maxLength={120} id="auth-email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Enter email" className={inputCls} />
           ) : (
-            <input type="email" required maxLength={120} id="auth-email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" className={inputCls} />
+            <input type="email" required maxLength={120} id="auth-email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Enter email" className={inputCls} />
           )}
         </div>
         <div>
           <label htmlFor="auth-password" className={labelCls}>PASSWORD</label>
           {mode === "login" ? (
-            <input required maxLength={72} id="auth-password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="At least 6 characters" className={inputCls} />
+            <input required maxLength={72} id="auth-password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Enter password" className={inputCls} />
           ) : (
-            <input required maxLength={72} id="auth-password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="At least 6 characters" className={inputCls} />
+            <input required maxLength={72} id="auth-password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Enter password" className={inputCls} />
           )}
         </div>
         {error && <p role="alert" className="mt-4 text-sm text-red-800">{error}</p>}
@@ -2448,116 +2767,6 @@ function AuthPage({ mode }: { mode: "login" | "register" }) {
           )}
         </p>
       </form>
-    </div>
-  );
-}
-
-function AccountPage() {
-  const store = useStore();
-  const identity = useIdentity();
-  const orders = useQuery({ queryKey: ["orders", identity], queryFn: () => api.myOrders(identity) });
-  const logout = useMutation({
-    mutationFn: () => api.logout({ sessionToken: store.token ?? "" }),
-    onSettled: () => {
-      store.setSession(null, null);
-      store.go({ name: "home" });
-    },
-  });
-
-  if (!store.user) {
-    return (
-      <div className="mx-auto max-w-md px-4 py-16 text-center">
-        <User size={40} className="mx-auto text-[var(--dim)]" strokeWidth={1.4} />
-        <p className="font-display mt-4 text-2xl">Sign in to see your account</p>
-        <p className="mt-2 text-sm text-[var(--dim)]">Your orders placed as a guest on this device still appear below after checkout — or track any order by number.</p>
-        <div className="mt-7 flex flex-wrap justify-center gap-3">
-          <button type="button" onClick={() => store.go({ name: "login" })} className="bg-[#1d1a16] px-7 py-3 text-[12px] tracking-[0.2em] text-[#f8f3ec]">SIGN IN</button>
-          <button type="button" onClick={() => store.go({ name: "track" })} className="border border-[#1d1a16] px-7 py-3 text-[12px] tracking-[0.2em]">TRACK ORDER</button>
-        </div>
-        {(orders.data?.orders.length ?? 0) > 0 && (
-          <div className="mt-12 space-y-4 text-left">
-            <h2 className="text-[12px] font-semibold tracking-[0.22em]">ORDERS FROM THIS DEVICE</h2>
-            {orders.data!.orders.map((o) => <OrderCard key={o.id} order={o} />)}
-          </div>
-        )}
-      </div>
-    );
-  }
-
-  return (
-    <div className="mx-auto max-w-4xl px-4 pt-10 md:px-8">
-      <div className="flex flex-wrap items-end justify-between gap-4 rounded-[6px] bg-[#f3ecdf] p-5 md:p-7">
-        <div>
-          <p className="text-[11px] font-medium tracking-[0.34em] text-[var(--dim)]">MY ACCOUNT</p>
-          <h1 className="font-display mt-2 text-3xl font-medium md:text-4xl">Hello, {store.user.name}</h1>
-          <p className="mt-1 text-sm text-[var(--dim)]">{store.user.email}</p>
-        </div>
-        <button type="button" onClick={() => logout.mutate()} className="border border-[#1d1a16] px-5 py-2.5 text-[12px] tracking-[0.16em]">
-          SIGN OUT
-        </button>
-      </div>
-      <h2 className="mt-10 text-[12px] font-semibold tracking-[0.22em]">ORDER HISTORY</h2>
-      {orders.isPending && <p className="mt-5 text-sm text-[var(--dim)]">Loading your orders…</p>}
-      {orders.isSuccess && orders.data.orders.length === 0 && (
-        <div className="mt-5 border border-dashed border-[var(--border)] p-8 text-center">
-          <p className="text-sm text-[var(--dim)]">No orders yet. Your orders will appear here after checkout.</p>
-          <button type="button" onClick={() => store.go({ name: "shop" })} className="mt-4 bg-[#1d1a16] px-6 py-3 text-[12px] tracking-[0.18em] text-[#f8f3ec]">SHOP NOW</button>
-        </div>
-      )}
-      <div className="mt-5 space-y-4">
-        {orders.data?.orders.map((o) => <OrderCard key={o.id} order={o} />)}
-      </div>
-    </div>
-  );
-}
-
-function TrackPage() {
-  const [number, setNumber] = useState("");
-  const [phone, setPhone] = useState("");
-  const [searched, setSearched] = useState(false);
-  const track = useMutation({
-    mutationFn: () => api.trackOrder({ number: number.trim(), phone: phone.trim() }),
-    onSuccess: () => setSearched(true),
-    onError: () => setSearched(true),
-  });
-  const order = track.data?.order ?? null;
-  return (
-    <div className="mx-auto max-w-2xl px-4 pt-10 md:px-8">
-      <SectionHeading kicker="WHERE IS MY ORDER?" title="Track Your Order" />
-      <form
-        className="mt-9 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] p-6 md:p-8"
-        onSubmit={(e) => {
-          e.preventDefault();
-          setSearched(false);
-          if (number.trim().length >= 3 && phone.trim().length >= 6) track.mutate();
-          else setSearched(true);
-        }}
-      >
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div>
-            <label htmlFor="track-number" className={labelCls}>ORDER NUMBER</label>
-            <input required maxLength={20} id="track-number" value={number} onChange={(e) => setNumber(e.target.value)} placeholder="e.g. LF-1001" className={inputCls} />
-          </div>
-          <div>
-            <label htmlFor="track-phone" className={labelCls}>PHONE NUMBER</label>
-            <input required maxLength={20} id="track-phone" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Phone used at checkout" className={inputCls} />
-          </div>
-        </div>
-        <button type="submit" disabled={track.isPending} className="mt-6 w-full bg-[#1d1a16] py-3.5 text-[12px] font-medium tracking-[0.2em] text-[#f8f3ec] disabled:opacity-50">
-          {track.isPending ? "SEARCHING…" : "TRACK ORDER"}
-        </button>
-      </form>
-      {searched && !track.isPending && (
-        <div className="mt-8">
-          {order ? (
-            <OrderCard order={order} />
-          ) : (
-            <p role="alert" className="border border-[var(--border)] bg-[var(--surface)] p-6 text-center text-sm text-red-800">
-              No order found with that number and phone. Please check both and try again.
-            </p>
-          )}
-        </div>
-      )}
     </div>
   );
 }
@@ -2590,7 +2799,7 @@ const INFO_CONTENT: Record<InfoPage, { title: string; kicker: string; body: stri
     kicker: "GOOD TO KNOW", title: "Returns & Exchange",
     body: [
       "Changed your mind? You can return or exchange any unused item within 7 days of delivery, with its tags intact.",
-      "To start a return, contact us with your order number and we will arrange the pickup or guide you to the nearest drop point. Refunds for prepaid orders are processed to the original payment method within 5 working days of receiving the item.",
+      "To start a return, contact us with your order number and we will arrange the pickup or guide you to the nearest drop point. Refunds are processed within 5 working days of receiving the item.",
       "For hygiene reasons, accessories that have been worn cannot be returned unless they arrived damaged or faulty — in which case we will always make it right.",
     ],
   },
@@ -2598,7 +2807,7 @@ const INFO_CONTENT: Record<InfoPage, { title: string; kicker: string; body: stri
     kicker: "YOUR DATA", title: "Privacy Policy",
     body: [
       "We collect only what we need to run the store: your name, contact details, delivery address and order history. We never sell your personal information.",
-      "Account passwords are stored only as secure one-way hashes. Payment details for bKash orders are handled over the phone and are never stored on this website.",
+      "Account passwords are stored only as secure one-way hashes. Orders are cash on delivery, so no payment details are ever stored on this website.",
       "You may ask us at any time to see or delete the personal information we hold about you — write to us from the Contact page and we will respond within 7 days.",
     ],
   },
@@ -3079,7 +3288,7 @@ function AdminPage() {
                     ))}
                   </ul>
                   <p className="mt-3 border-t border-[var(--border)] pt-3 text-right text-sm font-semibold">
-                    Total {taka(order.total)} <span className="font-normal text-[var(--dim)]">({order.payment === "cod" ? "Cash on Delivery" : "bKash"})</span>
+                    Total {taka(order.total)} <span className="font-normal text-[var(--dim)]">(Cash on Delivery)</span>
                   </p>
                 </div>
               ))}

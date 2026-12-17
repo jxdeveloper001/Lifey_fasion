@@ -49,7 +49,7 @@ export interface Order {
   total: number;
   status: string;
   createdAt: string;
-  items: Array<{ productId: number; name: string; size: string; qty: number; price: number }>;
+  items: Array<{ productId: number; name: string; imageKey?: string; size: string; qty: number; price: number }>;
 }
 
 interface StoredUser {
@@ -213,9 +213,17 @@ function loadCart(db: Db, owner: string): CartLine[] {
   });
 }
 
-function toOrder(order: StoredOrder): Order {
+function toOrder(db: Db, order: StoredOrder): Order {
   const { idemKey: _idemKey, userId: _userId, guestId: _guestId, ...rest } = order;
-  return rest;
+  // Orders placed before imageKey was stored still get their product
+  // photo, resolved from the catalog by productId.
+  return {
+    ...rest,
+    items: rest.items.map((item) => ({
+      ...item,
+      imageKey: item.imageKey ?? db.products.find((p) => p.id === item.productId)?.imageKey,
+    })),
+  };
 }
 
 async function requireAdmin(db: Db, pin: string): Promise<void> {
@@ -404,7 +412,7 @@ export const api = {
       total: subtotal + delivery,
       status: "Pending",
       createdAt: new Date().toISOString(),
-      items: lines.map((l) => ({ productId: l.productId, name: l.name, size: l.size, qty: l.qty, price: l.price })),
+      items: lines.map((l) => ({ productId: l.productId, name: l.name, imageKey: l.imageKey, size: l.size, qty: l.qty, price: l.price })),
     };
     db.orders.push(order);
     for (const line of lines) {
@@ -422,7 +430,7 @@ export const api = {
     const orders = db.orders
       .filter((o) => (user ? o.userId === user.id : o.guestId === args.guestId))
       .sort((a, b) => b.id - a.id)
-      .map(toOrder);
+      .map((o) => toOrder(db, o));
     return { orders };
   },
 
@@ -430,7 +438,7 @@ export const api = {
     const db = loadDb();
     const row = db.orders.find((o) => o.number === args.number.trim().toUpperCase());
     if (!row || row.phone !== args.phone.trim()) return { order: null };
-    return { order: toOrder(row) };
+    return { order: toOrder(db, row) };
   },
 
   async subscribe(args: { email: string }): Promise<{ ok: true }> {
@@ -472,7 +480,7 @@ export const api = {
     const db = loadDb();
     await requireAdmin(db, args.pin);
     const products = [...db.products].sort((a, b) => a.name.localeCompare(b.name));
-    const orders = [...db.orders].sort((a, b) => b.id - a.id).map(toOrder);
+    const orders = [...db.orders].sort((a, b) => b.id - a.id).map((o) => toOrder(db, o));
     return {
       products,
       orders,

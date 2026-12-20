@@ -239,3 +239,14 @@
    so sliding never flashes or judders. No track, no scroll
    container. will-change is set inline only on the two layers in
    motion, never permanently on the banner images. */
+
+/* Sidebar scroll area: the native scrollbar never shows — on PC the
+   custom iOS-style bubble thumb (BubbleScroll in App.tsx) replaces it,
+   and on touch screens the menu simply scrolls clean. */
+.lifey-no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.lifey-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}

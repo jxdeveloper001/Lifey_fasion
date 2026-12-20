@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -704,13 +704,348 @@ function SearchShutter({ open, onClose, onNavigate }: { open: boolean; onClose: 
   );
 }
 
+// PC search (lg+ only): the search icon itself leaves its spot on the
+// right and travels quickly into the middle of the header, stretching
+// into a pill as it goes. The pill is opaque, so it visibly overlaps
+// the nav names (HOME SHOP MEN WOMEN KIDS TRACK ORDER) one after
+// another from the right, and it settles covering exactly the space
+// those names occupy — never the whole header. The logo on the left
+// and the cart on the right stay in view the whole time. Closing (Esc
+// or a click outside) plays the same journey in reverse: the bar
+// shrinks back into the icon's spot and the nav names reappear from
+// underneath. Both ends of the trip are measured from the real icon
+// button and the real nav, so the motion stays exact at any PC width.
+// Mobile and tablet keep the full-width shutter above, untouched.
+function DesktopSearchBar({ open, onClose, onNavigate, onMountedChange, innerRef, navRef, buttonRef }: {
+  open: boolean;
+  onClose: () => void;
+  onNavigate: (route: Route) => void;
+  onMountedChange: (mounted: boolean) => void;
+  innerRef: RefObject<HTMLDivElement | null>;
+  navRef: RefObject<HTMLElement | null>;
+  buttonRef: RefObject<HTMLButtonElement | null>;
+}) {
+  const [mounted, setMounted] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [geo, setGeo] = useState<{ fromLeft: number; fromWidth: number; fromTop: number; toLeft: number; toWidth: number; toTop: number } | null>(null);
+  const [query, setQuery] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
+  const reducedMotion = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  const measure = useCallback(() => {
+    const inner = innerRef.current;
+    const nav = navRef.current;
+    const button = buttonRef.current;
+    if (!inner || !nav || !button) return null;
+    const i = inner.getBoundingClientRect();
+    const n = nav.getBoundingClientRect();
+    const b = button.getBoundingClientRect();
+    if (n.width === 0 || b.width === 0) return null;
+    return {
+      fromLeft: b.left - i.left,
+      fromWidth: b.width,
+      fromTop: (b.top + b.bottom) / 2 - i.top,
+      // The nav names' own space, plus a hair of breathing room on
+      // each side so the pill's border never grazes a letter.
+      toLeft: n.left - i.left - 10,
+      toWidth: n.width + 20,
+      toTop: (n.top + n.bottom) / 2 - i.top,
+    };
+  }, [innerRef, navRef, buttonRef]);
+
+  useEffect(() => {
+    if (open) {
+      const g = measure();
+      if (g) setGeo(g);
+      setMounted(true);
+      const raf = requestAnimationFrame(() => requestAnimationFrame(() => setExpanded(true)));
+      return () => cancelAnimationFrame(raf);
+    }
+    setExpanded(false);
+    const t = setTimeout(() => { setMounted(false); setQuery(""); }, reducedMotion ? 0 : 400);
+    return () => clearTimeout(t);
+    // reducedMotion is read once per open/close; measure is stable.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, measure]);
+
+  // The header hides its own search icon (and stills the nav) for as
+  // long as the travelling pill is on screen, closing trip included.
+  useEffect(() => {
+    onMountedChange(mounted);
+  }, [mounted, onMountedChange]);
+  useEffect(() => () => onMountedChange(false), [onMountedChange]);
+
+  useEffect(() => {
+    if (expanded) inputRef.current?.focus({ preventScroll: true });
+  }, [expanded]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
+  // A resized window moves both the nav and the icon; remeasure so the
+  // bar keeps covering the nav space and still knows the way home.
+  useEffect(() => {
+    if (!mounted) return;
+    const onResize = () => {
+      const g = measure();
+      if (g) setGeo(g);
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [mounted, measure]);
+
+  if (!mounted || !geo) return null;
+  // Quick, with a soft landing — fast off the mark, never a slow crawl,
+  // and a whisper of overshoot as the pill settles over the nav.
+  const trip = reducedMotion
+    ? "none"
+    : expanded
+      ? "left 480ms cubic-bezier(0.2,1.06,0.3,1), width 480ms cubic-bezier(0.2,1.06,0.3,1), top 480ms cubic-bezier(0.2,1.06,0.3,1), box-shadow 480ms ease, border-color 480ms ease"
+      : "left 380ms cubic-bezier(0.55,0,0.2,1), width 380ms cubic-bezier(0.55,0,0.2,1), top 380ms cubic-bezier(0.55,0,0.2,1), box-shadow 380ms ease, border-color 380ms ease";
+  return (
+    <>
+      {/* Click anywhere outside the bar to send it home. The header's
+          logo and cart sit above this layer, so they keep working. */}
+      {open && <div aria-hidden="true" className="fixed inset-0 z-[5] cursor-pointer" onClick={onClose} />}
+      <div
+        role="search"
+        aria-label="Search"
+        className="absolute z-20 -translate-y-1/2"
+        style={{
+          left: expanded ? geo.toLeft : geo.fromLeft,
+          width: expanded ? geo.toWidth : geo.fromWidth,
+          top: expanded ? geo.toTop : geo.fromTop,
+          transition: trip,
+        }}
+      >
+        <form
+          className="relative h-11 w-full overflow-hidden rounded-full border bg-[var(--surface)]"
+          style={{
+            borderColor: expanded ? "#d8c9ae" : "rgba(216,201,174,0)",
+            boxShadow: expanded
+              ? "0 18px 34px -14px rgba(29,26,22,0.38), inset 0 1px 0 rgba(255,255,255,0.8)"
+              : "0 2px 8px -4px rgba(29,26,22,0.18)",
+            transition: trip,
+          }}
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (query.trim()) onNavigate({ name: "shop", query: query.trim() });
+          }}
+        >
+          {/* The icon rides the leading edge: it starts exactly where
+              the header's search icon sat and ends inside the pill's
+              left end, so the eye follows one icon the whole way. */}
+          <Search
+            size={21}
+            aria-hidden="true"
+            className="pointer-events-none absolute top-1/2 -translate-y-1/2"
+            style={{
+              left: expanded ? 16 : (geo.fromWidth - 21) / 2,
+              color: expanded ? "#a68a64" : "var(--text)",
+              transition: reducedMotion ? "none" : `left ${expanded ? 480 : 380}ms ${expanded ? "cubic-bezier(0.2,1.06,0.3,1)" : "cubic-bezier(0.55,0,0.2,1)"}, color 300ms ease`,
+            }}
+          />
+          <input
+            {...FIELDS.listProducts.query}
+            ref={inputRef}
+            aria-label="Search products"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search shirts, dresses, kurtas…"
+            className="h-full w-full rounded-full bg-transparent pr-5 pl-[46px] text-base outline-none placeholder:text-[var(--dim)]"
+            style={{
+              opacity: expanded ? 1 : 0,
+              transition: reducedMotion ? "none" : expanded ? "opacity 220ms ease 170ms" : "opacity 90ms ease",
+            }}
+          />
+        </form>
+        {/* Live suggestions, exactly as wide as the bar above them. */}
+        {open && query.trim() && (
+          <div className="absolute inset-x-0 top-full max-h-[60vh] overflow-y-auto pt-2.5">
+            <SearchSuggestions query={query} onNavigate={onNavigate} />
+          </div>
+        )}
+      </div>
+    </>
+  );
+}
+
+// The sidebar's scroll area with an iOS-style bubble scrollbar for PC:
+// no native scrollbar anywhere. On a fine pointer a small, thin pill
+// thumb floats over a hairline track on the right — it fades in softly
+// while scrolling (or on hover), glides after the scroll with a spring
+// lag, stretches a little like a bubble when you move fast, swells
+// under the cursor, and can be dragged or clicked like a real
+// scrollbar. Touch screens get no visible bar at all; the menu just
+// scrolls. The animation writes styles straight to the DOM each frame,
+// so React never re-renders for it.
+function BubbleScroll({ children, className = "" }: { children: ReactNode; className?: string }) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const thumbRef = useRef<HTMLDivElement>(null);
+  const trackRef = useRef<HTMLDivElement>(null);
+  const [finePointer, setFinePointer] = useState(false);
+  const [canScroll, setCanScroll] = useState(false);
+  const anim = useRef({
+    y: -1, w: 4.5, thumbOpacity: 0, trackOpacity: 0,
+    hovering: false, dragging: false, visibleUntil: 0,
+    thumbH: 44, trackTop: 10, trackH: 0, maxScroll: 0,
+  });
+
+  useEffect(() => {
+    const mq = window.matchMedia("(hover: hover) and (pointer: fine)");
+    const apply = () => setFinePointer(mq.matches);
+    apply();
+    mq.addEventListener("change", apply);
+    return () => mq.removeEventListener("change", apply);
+  }, []);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !finePointer) return;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const a = anim.current;
+    a.y = -1;
+    a.visibleUntil = performance.now() + 1400; // a soft hello when the menu opens
+    const onScroll = () => { a.visibleUntil = performance.now() + 1100; };
+    el.addEventListener("scroll", onScroll, { passive: true });
+
+    let raf = 0;
+    const frame = () => {
+      raf = requestAnimationFrame(frame);
+      const thumb = thumbRef.current;
+      const track = trackRef.current;
+      const maxScroll = el.scrollHeight - el.clientHeight;
+      setCanScroll((v) => (v === maxScroll > 4 ? v : maxScroll > 4));
+      if (!thumb || !track || maxScroll <= 4) return;
+
+      // A deliberately small pill: proportional, but capped short so it
+      // reads as a dot-like bubble rather than a long bar.
+      const trackTop = 10;
+      const trackH = el.clientHeight - trackTop * 2;
+      const thumbH = Math.min(60, Math.max(34, (el.clientHeight / el.scrollHeight) * trackH * 0.5));
+      const targetY = trackTop + (el.scrollTop / maxScroll) * (trackH - thumbH);
+      a.thumbH = thumbH; a.trackTop = trackTop; a.trackH = trackH; a.maxScroll = maxScroll;
+
+      if (a.y < 0 || reduced || a.dragging) a.y = targetY;
+      else a.y += (targetY - a.y) * 0.16; // spring lag behind the scroll
+      const gap = targetY - a.y;
+      // Bubble jelly: the faster the scroll, the more the pill stretches
+      // along its travel and thins across it, then settles back.
+      const stretch = reduced ? 0 : Math.min(0.7, Math.abs(gap) / 85);
+
+      const targetW = a.hovering || a.dragging ? 8.5 : 4.5;
+      a.w += (targetW - a.w) * 0.18;
+      const active = a.hovering || a.dragging || performance.now() < a.visibleUntil;
+      a.thumbOpacity += ((active ? 1 : 0) - a.thumbOpacity) * 0.12;
+      a.trackOpacity += ((a.hovering || a.dragging ? 0.6 : active ? 0.3 : 0) - a.trackOpacity) * 0.12;
+
+      thumb.style.height = `${thumbH}px`;
+      thumb.style.width = `${a.w}px`;
+      thumb.style.right = `${7.5 - a.w / 2}px`;
+      thumb.style.opacity = String(a.thumbOpacity);
+      thumb.style.transform = `translateY(${a.y}px) scaleY(${1 + stretch}) scaleX(${1 - stretch * 0.3})`;
+      thumb.style.backgroundColor = a.dragging ? "rgba(29,26,22,0.78)" : a.hovering ? "rgba(58,49,38,0.68)" : "rgba(122,102,74,0.58)";
+      track.style.opacity = String(a.trackOpacity);
+    };
+    raf = requestAnimationFrame(frame);
+    return () => { cancelAnimationFrame(raf); el.removeEventListener("scroll", onScroll); };
+  }, [finePointer]);
+
+  // Dragging the pill (or clicking the track) scrolls the menu, exactly
+  // like the native bar it replaces.
+  const dragOffset = useRef(0);
+  const scrollToPointer = (clientY: number, wrap: HTMLElement) => {
+    const el = scrollRef.current;
+    const a = anim.current;
+    if (!el || a.trackH <= a.thumbH) return;
+    const y = clientY - wrap.getBoundingClientRect().top - dragOffset.current;
+    const progress = Math.min(1, Math.max(0, (y - a.trackTop) / (a.trackH - a.thumbH)));
+    el.scrollTop = progress * a.maxScroll;
+  };
+  const onBarPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const a = anim.current;
+    const wrap = e.currentTarget.parentElement;
+    if (!wrap) return;
+    const y = e.clientY - wrap.getBoundingClientRect().top;
+    dragOffset.current = y >= a.y && y <= a.y + a.thumbH ? y - a.y : a.thumbH / 2;
+    a.dragging = true;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    scrollToPointer(e.clientY, wrap);
+  };
+  const onBarPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!anim.current.dragging) return;
+    const wrap = e.currentTarget.parentElement;
+    if (wrap) scrollToPointer(e.clientY, wrap);
+  };
+  const endDrag = () => {
+    anim.current.dragging = false;
+    anim.current.visibleUntil = performance.now() + 1100;
+  };
+
+  return (
+    <div className={`relative ${className}`}>
+      <div ref={scrollRef} className="lifey-no-scrollbar h-full overflow-y-auto overscroll-contain">
+        {children}
+      </div>
+      {finePointer && canScroll && (
+        <>
+          <div
+            ref={trackRef}
+            aria-hidden="true"
+            className="pointer-events-none absolute top-2.5 bottom-2.5 w-[2px] rounded-full bg-[#d8c9ae]"
+            style={{ right: "6.5px", opacity: 0 }}
+          />
+          <div
+            ref={thumbRef}
+            aria-hidden="true"
+            className="pointer-events-none absolute top-0 rounded-full shadow-[inset_0_1px_0_rgba(255,253,249,0.55),0_1px_5px_rgba(29,26,22,0.25)] transition-[background-color] duration-200 will-change-transform"
+            style={{ opacity: 0 }}
+          />
+          {/* Generous invisible hit area so the thin pill is easy to grab */}
+          <div
+            aria-hidden="true"
+            className="absolute inset-y-0 right-0 w-[18px] cursor-pointer touch-none"
+            onPointerEnter={() => { anim.current.hovering = true; }}
+            onPointerLeave={() => { anim.current.hovering = false; }}
+            onPointerDown={onBarPointerDown}
+            onPointerMove={onBarPointerMove}
+            onPointerUp={endDrag}
+            onPointerCancel={endDrag}
+          />
+        </>
+      )}
+    </div>
+  );
+}
+
 function Header() {
   const store = useStore();
   const [searchOpen, setSearchOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [catOpen, setCatOpen] = useState(false);
+  // PC gets the travelling search pill; tablet and phone keep the
+  // full-width shutter. lg is the same line the bottom dock uses.
+  const [isDesktop, setIsDesktop] = useState(
+    () => typeof window !== "undefined" && window.matchMedia("(min-width: 1024px)").matches,
+  );
+  const [desktopSearchMounted, setDesktopSearchMounted] = useState(false);
+  const headerInnerRef = useRef<HTMLDivElement>(null);
+  const headerNavRef = useRef<HTMLElement>(null);
+  const searchButtonRef = useRef<HTMLButtonElement>(null);
   useOverlayHistory("search-header", searchOpen, setSearchOpen, store.route);
   useOverlayHistory("menu", menuOpen, setMenuOpen, store.route);
+
+  useEffect(() => {
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const apply = () => setIsDesktop(mq.matches);
+    apply();
+    mq.addEventListener("change", apply);
+    return () => mq.removeEventListener("change", apply);
+  }, []);
 
   // While the sidebar is open: lock body scroll, Escape closes it.
   useEffect(() => {
@@ -746,8 +1081,10 @@ function Header() {
     nav({ name: "home" });
   };
 
-  // Sidebar row in the reference style: a distinct icon on the left, the
-  // label beside it, and an optional chevron for collection rows.
+  // Sidebar row: the icon sits in a soft cream disc, the label beside
+  // it, and an optional chevron that nudges forward on hover. The row
+  // itself is a rounded inset pill, so the hover feels like a bubble
+  // rather than a full-width stripe.
   const sideRow = (opts: {
     label: string;
     icon: ReactNode;
@@ -759,10 +1096,10 @@ function Header() {
       type="button"
       onClick={opts.onClick}
       aria-label={opts.label}
-      className="flex w-full items-center gap-3.5 px-5 py-3 text-left hover:bg-[#f1e9db]"
+      className="group mx-2.5 flex w-[calc(100%-20px)] items-center gap-3 rounded-2xl px-2.5 py-1.5 text-left transition-colors duration-200 hover:bg-[#f1e9db] active:bg-[#eadfc9]"
     >
       <span
-        className="flex w-6 shrink-0 items-center justify-center text-[#5c5347]"
+        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[#ece0cb] bg-[#f6efe1] text-[#5c5347] transition-all duration-200 group-hover:border-[#e0d2b8] group-hover:bg-[#fffdf9] group-hover:shadow-[0_6px_14px_-8px_rgba(29,26,22,0.35)]"
         style={opts.accent ? { color: opts.accent } : undefined}
       >
         {opts.icon}
@@ -773,20 +1110,22 @@ function Header() {
       >
         {opts.label}
       </span>
-      {opts.chevron && <ChevronRight size={17} className="shrink-0 text-[var(--dim)]" />}
+      {opts.chevron && (
+        <ChevronRight size={17} className="shrink-0 text-[#b7a583] transition-transform duration-200 group-hover:translate-x-0.5" />
+      )}
     </button>
   );
 
   return (
     <>
     <header className={`sticky top-0 border-b border-[var(--border)] bg-[var(--bg)] shadow-[0_6px_24px_-16px_rgba(29,26,22,0.35)] ${menuOpen ? "z-[70]" : "z-50"}`}>
-      <div className="relative mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 pt-3 pb-2 md:px-8">
-        <div className="flex items-center gap-1">
+      <div ref={headerInnerRef} className="relative mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 pt-3 pb-2 md:px-8">
+        <div className="relative z-10 flex items-center gap-1">
           <button
             type="button"
             aria-label="Open menu"
             aria-expanded={menuOpen}
-            onClick={() => setMenuOpen((v) => !v)}
+            onClick={() => { setSearchOpen(false); setMenuOpen((v) => !v); }}
             className="p-2"
           >
             <MoreVertical size={21} />
@@ -799,12 +1138,21 @@ function Header() {
           </div>
         </div>
         {/* Tablet + PC: the category/nav names sit in the exact middle
-            of the header (tighter on tablet so nothing crowds). */}
-        <nav aria-label="Main" className="absolute top-1/2 left-1/2 hidden -translate-x-1/2 -translate-y-1/2 items-center gap-4 whitespace-nowrap md:flex lg:gap-7">
+            of the header (tighter on tablet so nothing crowds). On PC
+            the search pill travels over exactly this space, so while
+            it's out the names stay painted underneath — you watch the
+            pill overlap them — but they don't take clicks or focus. */}
+        <nav
+          ref={headerNavRef}
+          aria-label="Main"
+          aria-hidden={desktopSearchMounted || undefined}
+          className={`absolute top-1/2 left-1/2 hidden -translate-x-1/2 -translate-y-1/2 items-center gap-4 whitespace-nowrap md:flex lg:gap-7 ${desktopSearchMounted ? "pointer-events-none" : ""}`}
+        >
           {NAV.map((item) => (
             <button
               key={item.label}
               type="button"
+              tabIndex={desktopSearchMounted ? -1 : undefined}
               onClick={() => nav(item.route)}
               className="text-[11px] font-medium tracking-[0.14em] hover:text-[#a68a64] lg:text-[12px] lg:tracking-[0.18em]"
             >
@@ -817,13 +1165,18 @@ function Header() {
         <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 md:hidden">
           <Logo onClick={() => nav({ name: "home" })} />
         </div>
-        <div className="flex items-center gap-1 md:gap-2">
+        <div className="relative z-10 flex items-center gap-1 md:gap-2">
+          {/* On PC this icon hands over to the travelling pill the
+              moment it mounts, and only comes back once the pill has
+              shrunk home into this exact spot. */}
           <button
+            ref={searchButtonRef}
             type="button"
             aria-label="Search products"
             aria-expanded={searchOpen}
+            tabIndex={desktopSearchMounted ? -1 : undefined}
             onClick={() => setSearchOpen((v) => !v)}
-            className="hidden p-2 md:block"
+            className={`hidden p-2 transition-opacity duration-150 md:block ${desktopSearchMounted ? "pointer-events-none opacity-0" : ""}`}
           >
             <Search size={21} />
           </button>
@@ -836,72 +1189,132 @@ function Header() {
             )}
           </button>
         </div>
+        {isDesktop && (
+          <DesktopSearchBar
+            open={searchOpen}
+            onClose={() => setSearchOpen(false)}
+            onNavigate={nav}
+            onMountedChange={setDesktopSearchMounted}
+            innerRef={headerInnerRef}
+            navRef={headerNavRef}
+            buttonRef={searchButtonRef}
+          />
+        )}
       </div>
       {menuOpen && (
         <div className="absolute inset-x-0 top-0 h-[100dvh]">
           <div aria-hidden="true" className="fade-in absolute inset-0 cursor-pointer bg-black/40" onClick={() => setMenuOpen(false)} />
-          <aside aria-label="Menu" className="drawer-in absolute inset-y-0 left-0 flex w-[300px] max-w-[85vw] flex-col overflow-y-auto bg-[var(--bg)] shadow-[24px_0_48px_-24px_rgba(29,26,22,0.5)]">
-            {/* Dark welcome panel, like the reference: greeting, close
-                button, and Login / Register side by side. Signed-in
-                customers see their name with account shortcuts instead. */}
-            <div className="bg-[#1d1a16] px-5 pt-5 pb-5 text-[#f8f3ec]">
-              <div className="flex items-start justify-between gap-3">
-                <p className="font-display text-[22px] leading-snug font-semibold">Welcome to Lifey</p>
-                <button
-                  type="button"
-                  aria-label="Close menu"
-                  onClick={() => setMenuOpen(false)}
-                  className="flex shrink-0 items-center justify-center rounded-full bg-white/10 p-2 text-[#f8f3ec]"
-                >
-                  <X size={17} />
-                </button>
-              </div>
-              {store.user ? (
-                <div className="mt-1.5">
-                  <p className="truncate text-[15px] font-semibold">{store.user.name}</p>
-                  <p className="truncate text-[13px] text-[#f8f3ec]/60">{store.user.email}</p>
-                  <div className="mt-4 flex gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => nav({ name: "account" })}
-                      className="flex-1 bg-[#f8f3ec] py-2.5 text-sm font-semibold text-[#1d1a16]"
-                    >
-                      My Account
-                    </button>
-                    <button
-                      type="button"
-                      onClick={signOut}
-                      className="flex flex-1 items-center justify-center gap-1.5 border border-[#f8f3ec]/35 py-2.5 text-sm font-semibold text-[#f8f3ec]"
-                    >
-                      <LogOut size={15} /> Sign Out
-                    </button>
+          <aside aria-label="Menu" className="drawer-in absolute inset-y-0 left-0 flex w-[310px] max-w-[86vw] flex-col overflow-hidden bg-[var(--bg)] shadow-[24px_0_48px_-24px_rgba(29,26,22,0.5)]">
+            {/* Welcome panel in Lifey's own colours: warm cream with a
+                hairline boutique frame, the serif "L" watermark from
+                the account dashboard, and the customer held on a soft
+                ivory card — initial medallion, name, email, member
+                mark. Guests get the same card, inviting them in. The
+                panel stays put; only the menu below it scrolls. */}
+            <div className="relative shrink-0 overflow-hidden border-b border-[#e0d2b8] bg-[linear-gradient(165deg,#f7f0e2_0%,#f1e6d2_55%,#eadcbf_100%)] px-5 pt-5 pb-5">
+              <span aria-hidden="true" className="font-display pointer-events-none absolute -right-1 -bottom-12 text-[160px] leading-none font-medium text-[#1d1a16]/[0.06] italic select-none">L</span>
+              <span aria-hidden="true" className="pointer-events-none absolute inset-[7px] rounded-[16px] border border-[#d8c9ae]/80" />
+              <div className="relative">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-[9px] font-semibold tracking-[0.34em] text-[#a68a64]">LIFEY · CLOTHING CO.</p>
+                    <p className="font-display mt-1.5 text-[26px] leading-tight font-medium text-[#1d1a16]">
+                      Welcome to <span className="italic">Lifey</span>
+                    </p>
+                    <span className="mt-2.5 flex items-center gap-2" aria-hidden="true">
+                      <span className="h-px w-9 bg-[#cbbd9d]" />
+                      <span className="h-1.5 w-1.5 rotate-45 bg-[#a68a64]" />
+                      <span className="h-px w-4 bg-[#cbbd9d]" />
+                    </span>
                   </div>
-                </div>
-              ) : (
-                <div className="mt-4 flex gap-2.5">
                   <button
                     type="button"
-                    onClick={() => nav({ name: "login" })}
-                    className="flex-1 bg-[#f8f3ec] py-2.5 text-sm font-semibold text-[#1d1a16]"
+                    aria-label="Close menu"
+                    onClick={() => setMenuOpen(false)}
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#e0d2b8] bg-[#fffdf9]/80 text-[#5c5347] transition-all duration-200 hover:bg-[#fffdf9] hover:text-[#1d1a16] active:scale-90"
                   >
-                    Login
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => nav({ name: "register" })}
-                    className="flex-1 border border-[#f8f3ec]/35 py-2.5 text-sm font-semibold text-[#f8f3ec]"
-                  >
-                    Register
+                    <X size={16} />
                   </button>
                 </div>
-              )}
+
+                {store.user ? (
+                  <>
+                    <div className="mt-4 flex items-center gap-3.5 rounded-2xl border border-[#e3d5ba] bg-[#fffdf9]/95 p-3.5 shadow-[0_14px_28px_-18px_rgba(29,26,22,0.4)]">
+                      <span className="relative shrink-0">
+                        <span aria-hidden="true" className="font-display flex h-[52px] w-[52px] items-center justify-center rounded-full bg-[#1d1a16] text-[21px] font-semibold text-[#f1e8da] ring-1 ring-[#cbbd9d] ring-offset-2 ring-offset-[#fffdf9]">
+                          {store.user.name.trim().charAt(0).toUpperCase() || "L"}
+                        </span>
+                        <span aria-hidden="true" className="absolute right-0 -bottom-0.5 h-2 w-2 rotate-45 bg-[#a68a64]" />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <p className="font-display truncate text-[18px] leading-tight font-semibold text-[#1d1a16]">{store.user.name}</p>
+                        <p className="mt-0.5 truncate text-[12.5px] text-[var(--dim)]">{store.user.email}</p>
+                        <span className="mt-1.5 inline-block rounded-full bg-[#f1e8da] px-2 py-[3px] text-[8.5px] leading-none font-semibold tracking-[0.2em] text-[#8a7355]">
+                          LIFEY MEMBER
+                        </span>
+                      </div>
+                    </div>
+                    <div className="mt-3 flex gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => nav({ name: "account" })}
+                        className="flex h-11 flex-[1.35] items-center justify-center gap-2 rounded-full bg-[#1d1a16] text-sm font-semibold text-[#f8f3ec] shadow-[0_12px_22px_-12px_rgba(29,26,22,0.55)] transition-all duration-200 hover:bg-[#2b2620] active:scale-[0.97]"
+                      >
+                        <LayoutDashboard size={15} /> My Account
+                      </button>
+                      <button
+                        type="button"
+                        onClick={signOut}
+                        className="flex h-11 flex-1 items-center justify-center gap-1.5 rounded-full border border-[#cbbd9d] bg-[#fffdf9]/60 text-sm font-semibold text-[#5c5347] transition-all duration-200 hover:bg-[#fffdf9] hover:text-[#1d1a16] active:scale-[0.97]"
+                      >
+                        <LogOut size={15} /> Sign Out
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="mt-4 flex items-center gap-3.5 rounded-2xl border border-[#e3d5ba] bg-[#fffdf9]/95 p-3.5 shadow-[0_14px_28px_-18px_rgba(29,26,22,0.4)]">
+                      <span aria-hidden="true" className="flex h-[52px] w-[52px] shrink-0 items-center justify-center rounded-full border border-dashed border-[#cbbd9d] bg-[#f6efe1] text-[#a68a64]">
+                        <User size={22} />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <p className="font-display text-[17px] leading-tight font-semibold text-[#1d1a16]">Browsing as a guest</p>
+                        <p className="mt-1 text-[12.5px] leading-snug text-[var(--dim)]">
+                          Sign in for your orders, addresses and wishlist.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="mt-3 flex gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => nav({ name: "login" })}
+                        className="flex h-11 flex-[1.35] items-center justify-center gap-2 rounded-full bg-[#1d1a16] text-sm font-semibold text-[#f8f3ec] shadow-[0_12px_22px_-12px_rgba(29,26,22,0.55)] transition-all duration-200 hover:bg-[#2b2620] active:scale-[0.97]"
+                      >
+                        Sign In <ArrowRight size={15} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => nav({ name: "register" })}
+                        className="flex h-11 flex-1 items-center justify-center rounded-full border border-[#cbbd9d] bg-[#fffdf9]/60 text-sm font-semibold text-[#5c5347] transition-all duration-200 hover:bg-[#fffdf9] hover:text-[#1d1a16] active:scale-[0.97]"
+                      >
+                        Register
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
             </div>
-            <nav aria-label="Sidebar" className="py-2 pb-4">
+            <BubbleScroll className="min-h-0 flex-1">
+            <nav aria-label="Sidebar" className="py-2.5 pb-5">
               {sideRow({ label: "Home", icon: <Home size={20} />, onClick: () => nav({ name: "home" }) })}
               {sideRow({ label: "Shop All", icon: <LayoutGrid size={20} />, onClick: () => nav({ name: "shop" }) })}
 
               <div aria-hidden="true" className="mx-5 my-2 border-t border-[var(--border)]" />
-              <p className="px-5 pt-2 pb-1 text-[11px] font-semibold tracking-[0.24em] text-[var(--dim)]">COLLECTIONS</p>
+              <div className="flex items-center gap-3 px-5 pt-2 pb-1.5">
+                <p className="text-[10px] font-semibold tracking-[0.28em] text-[#a68a64]">COLLECTIONS</p>
+                <span aria-hidden="true" className="h-px flex-1 bg-[#e7dccb]" />
+                <span aria-hidden="true" className="h-1 w-1 rotate-45 bg-[#cbbd9d]" />
+              </div>
               {sideRow({ label: "Men's Collection", icon: <User size={20} />, chevron: true, onClick: () => nav({ name: "shop", audience: "men" }) })}
               {sideRow({ label: "Women's Collection", icon: <Flower2 size={20} />, chevron: true, onClick: () => nav({ name: "shop", audience: "women" }) })}
               {sideRow({ label: "Kids Collection", icon: <Baby size={20} />, chevron: true, onClick: () => nav({ name: "shop", audience: "kids" }) })}
@@ -913,10 +1326,10 @@ function Header() {
                   aria-expanded={catOpen}
                   aria-label="Categories"
                   onClick={() => setCatOpen((v) => !v)}
-                  className="flex w-full items-center gap-3.5 px-5 py-3 text-left hover:bg-[#f1e9db]"
+                  className="group mx-2.5 flex w-[calc(100%-20px)] items-center gap-3 rounded-2xl px-2.5 py-1.5 text-left transition-colors duration-200 hover:bg-[#f1e9db] active:bg-[#eadfc9]"
                 >
-                  <span className="flex w-6 shrink-0 items-center justify-center text-[#5c5347]">
-                    <Tag size={20} />
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[#ece0cb] bg-[#f6efe1] text-[#5c5347] transition-all duration-200 group-hover:border-[#e0d2b8] group-hover:bg-[#fffdf9]">
+                    <Tag size={19} />
                   </span>
                   <span className="flex-1 text-[15px] font-medium">Categories</span>
                   <ChevronDown size={17} className={`shrink-0 text-[var(--dim)] transition-transform duration-300 ${catOpen ? "rotate-180" : ""}`} />
@@ -930,13 +1343,13 @@ function Header() {
                           type="button"
                           aria-label={`Shop ${cat}`}
                           onClick={() => nav({ name: "shop", category: cat })}
-                          className="flex w-full items-center gap-3.5 px-5 py-2.5 text-left hover:bg-[#f1e9db]"
+                          className="group mx-2.5 flex w-[calc(100%-20px)] items-center gap-3 rounded-2xl py-1 pr-2.5 pl-[18px] text-left transition-colors duration-200 hover:bg-[#f1e9db] active:bg-[#eadfc9]"
                         >
-                          <span className="flex w-6 shrink-0 items-center justify-center text-[#5c5347]">
+                          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#f6efe1] text-[#5c5347] transition-colors duration-200 group-hover:bg-[#fffdf9]">
                             {CATEGORY_ICONS[cat] ?? <Tag size={17} />}
                           </span>
                           <span className="flex-1 text-sm text-[#5c5347]">{cat}</span>
-                          <ChevronRight size={15} className="shrink-0 text-[var(--dim)]" />
+                          <ChevronRight size={15} className="shrink-0 text-[#b7a583] transition-transform duration-200 group-hover:translate-x-0.5" />
                         </button>
                       ))}
                     </div>
@@ -950,11 +1363,14 @@ function Header() {
               {sideRow({ label: "Top Selling", icon: <Flame size={20} />, onClick: () => nav({ name: "shop" }) })}
               {sideRow({ label: "Track Order", icon: <Package size={20} />, onClick: () => nav({ name: "track" }) })}
             </nav>
+            </BubbleScroll>
           </aside>
         </div>
       )}
     </header>
-    <SearchShutter open={searchOpen} onClose={() => setSearchOpen(false)} onNavigate={nav} />
+    {/* Phone + tablet keep the full-width shutter exactly as before;
+        PC search lives inside the header itself (DesktopSearchBar). */}
+    {!isDesktop && <SearchShutter open={searchOpen} onClose={() => setSearchOpen(false)} onNavigate={nav} />}
     </>
   );
 }
@@ -2028,9 +2444,12 @@ function HomePage() {
       <HeroSlider onShop={() => store.go({ name: "shop" })} />
 
       {/* Audience tiles — three horizontal ovals in one row: the photo fills
-          the pill, the name sits on the left over a soft scrim */}
+          the pill, the name sits on the left over a soft scrim. The row
+          keeps its original full-width size on PC too — the ovals run
+          edge to edge with only the small gap between them, because the
+          pulled-in, widely spaced version read too small. */}
       <section className="mx-auto max-w-7xl px-2 pt-4 md:px-8 md:pt-8" aria-label="Shop by audience">
-        <div className="grid grid-cols-3 gap-1.5 md:gap-4">
+        <div className="grid grid-cols-3 gap-2 md:gap-4">
           {tiles.map((tile, i) => (
             <Reveal key={tile.label} delay={i * 90} className="overflow-hidden rounded-full shadow-[0_10px_24px_-12px_rgba(29,26,22,0.4)]">
               <button
@@ -2476,12 +2895,24 @@ function ProductPage({ slug }: { slug: string }) {
       </div>
 
       {related.length > 0 && (
-        <section className="pt-10 md:pt-16">
-          <SectionHeading kicker="YOU MAY ALSO LIKE" title="More From This Category" />
-          <div className="mt-10 grid grid-cols-2 gap-x-4 gap-y-9 lg:grid-cols-4">
+        <section aria-label="Suggestions" className="pt-12 md:pt-20">
+          <SectionHeading kicker="SUGGESTIONS FOR YOU" title="You May Also Like" />
+          <p className="mx-auto mt-3 max-w-[420px] text-center text-sm leading-relaxed text-[var(--dim)]">
+            Pieces like this one first, then our best sellers — picked from the whole collection.
+          </p>
+          <div className="mt-8 grid grid-cols-2 gap-x-4 gap-y-9 md:mt-10 lg:grid-cols-4">
             {related.map((p, i) => (
               <ProductCard key={p.id} product={p} revealDelay={(i % 4) * 60} />
             ))}
+          </div>
+          <div className="mt-12 flex justify-center">
+            <button
+              type="button"
+              onClick={() => store.go({ name: "shop" })}
+              className="flex items-center gap-2 border border-[#1d1a16] px-7 py-3 text-[12px] font-medium tracking-[0.2em] transition-colors hover:bg-[#1d1a16] hover:text-[#f8f3ec]"
+            >
+              SHOP THE FULL COLLECTION <ArrowRight size={15} />
+            </button>
           </div>
         </section>
       )}

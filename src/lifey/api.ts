@@ -543,11 +543,27 @@ export const api = {
     const db = loadDb();
     const row = db.products.find((p) => p.slug === args.slug);
     if (!row) return { product: null, related: [] };
-    const related = db.products.filter((p) => p.category === row.category);
-    return {
-      product: toProduct(row),
-      related: related.filter((r) => r.id !== row.id).slice(0, 4).map(toProduct),
+    const all = [...db.products];
+    // Suggestions for the product page: pieces like this one come
+    // first (same category and audience, then same category, then
+    // the same audience), best sellers float up inside each band,
+    // and a close price breaks ties. Out-of-stock pieces sink to
+    // the end. A full shelf of twenty, never the product itself.
+    const score = (r: (typeof all)[number]) => {
+      let s = 0;
+      if (r.category === row.category && r.audience === row.audience) s += 100;
+      else if (r.category === row.category) s += 60;
+      else if (r.audience === row.audience) s += 30;
+      if (r.featured) s += 12;
+      s += Math.max(0, 10 - Math.abs(r.price - row.price) / 200);
+      if (r.stock <= 0) s -= 200;
+      return s;
     };
+    const related = all
+      .filter((r) => r.id !== row.id)
+      .sort((a, b) => score(b) - score(a) || a.id - b.id)
+      .slice(0, 20);
+    return { product: toProduct(row), related: related.map(toProduct) };
   },
 
   async register(args: {
